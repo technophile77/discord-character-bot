@@ -13,6 +13,11 @@ import { CharacterService } from "./service.js";
 import { CommandHandler, commandData } from "./commands.js";
 import { ChatLine, isOutOfCharacter, splitForDiscord } from "./history.js";
 import { Character, TriggerMode } from "./types.js";
+import { log } from "./log.js";
+
+/** What players see when a reply fails. Details go to the log file only. */
+export const GENERIC_ERROR = "⚠️ The character couldn't answer just now. Please try again in a moment.";
+const ERROR_NOTICE_COOLDOWN_MS = 60_000;
 
 export interface BotOptions {
   token: string;
@@ -47,6 +52,7 @@ export class CharacterBot {
   readonly client: Client;
   private webhooks = new Map<string, Webhook>(); // keyed by the channel that owns the webhook
   private runs = new Map<string, ChannelRun>();
+  private lastErrorNotice = new Map<string, number>();
   private commands: CommandHandler;
 
   constructor(
@@ -71,13 +77,13 @@ export class CharacterBot {
 
   private wire() {
     this.client.once(Events.ClientReady, async (c) => {
-      console.log(`Logged in as ${c.user.tag}`);
+      log.info(`Logged in as ${c.user.tag}`);
       const rest = new REST().setToken(this.opts.token);
       const route = this.opts.devGuildId
         ? Routes.applicationGuildCommands(c.application.id, this.opts.devGuildId)
         : Routes.applicationCommands(c.application.id);
       await rest.put(route, { body: commandData });
-      console.log(`Registered slash commands ${this.opts.devGuildId ? `in guild ${this.opts.devGuildId}` : "globally"}`);
+      log.info(`Registered slash commands ${this.opts.devGuildId ? `in guild ${this.opts.devGuildId}` : "globally"}`);
     });
 
     this.client.on(Events.InteractionCreate, async (i) => {
@@ -86,12 +92,12 @@ export class CharacterBot {
         else if (i.isChatInputCommand()) await this.commands.command(i);
         else if (i.isModalSubmit()) await this.commands.modal(i);
       } catch (err) {
-        console.error("Interaction failed", err);
+        log.error("Interaction failed", { error: String((err as any)?.stack ?? err) });
       }
     });
 
     this.client.on(Events.MessageCreate, (m) => {
-      this.onMessage(m).catch((err) => console.error("Message handling failed", err));
+      this.onMessage(m).catch((err) => log.error("Message handling failed", { channel: m.channelId, error: String(err?.stack ?? err) }));
     });
   }
 
@@ -160,7 +166,10 @@ export class CharacterBot {
     if (run.timer) clearTimeout(run.timer);
     run.timer = setTimeout(() => {
       run.timer = undefined;
-      this.answer(guildId, channel, run).catch((err) => console.error("Reply failed", err));
+      this.answer(guildId, channel, run).catch(async (err) => {
+        log.error("Reply failed", { guild: guildId, channel: channel.id, error: String(err?.stack ?? err) });
+        await this.notifyError(channel);
+      });
     }, this.opts.debounceMs ?? 1500);
   }
 
@@ -174,17 +183,38 @@ export class CharacterBot {
         if (!found) return;
         const hook = await this.webhookFor(channel);
         if (!hook) {
-          console.warn(`Channel ${channel.id} cannot host webhooks; skipping`);
+          log.warn("Channel cannot host webhooks; skipping", { guild: guildId, channel: channel.id });
           return;
         }
         await channel.sendTyping().catch(() => undefined);
-        const lines = await this.recentLines(channel, hook.webhook.id, found.character);
-        const outcome = await this.service.reply(guildId, channel.id, found.character, lines);
+        // The typing indicator lasts ~10s; keep it up while the CLI thinks.
+        const typing = setInterval(() => channel.sendTyping().catch(() => undefined), 8000);
+        let outcome;
+        try {
+          const lines = await this.recentLines(channel, hook.webhook.id, found.character);
+          outcome = await this.service.reply(guildId, channel.id, found.character, lines);
+        } finally {
+          clearInterval(typing);
+        }
         if (outcome.kind === "error") {
-          console.error(`Reply in ${channel.id} failed: ${outcome.reason}`);
+          log.error("Reply failed", {
+            guild: guildId,
+            channel: channel.id,
+            character: found.character.id,
+            reason: outcome.reason,
+            ...(outcome.details ?? {}),
+          });
+          await this.notifyError(channel);
           continue;
         }
         if (outcome.kind === "skip") continue;
+        log.info("Replied", {
+          guild: guildId,
+          channel: channel.id,
+          character: found.character.id,
+          contextTokens: outcome.contextTokens,
+          recapped: outcome.recapped,
+        });
         for (const part of splitForDiscord(outcome.body)) {
           await hook.webhook.send({
             content: part,
@@ -200,6 +230,14 @@ export class CharacterBot {
     }
   }
 
+  /** Post the generic error, at most once a minute per channel. */
+  private async notifyError(channel: any) {
+    const now = Date.now();
+    if (now - (this.lastErrorNotice.get(channel.id) ?? 0) < ERROR_NOTICE_COOLDOWN_MS) return;
+    this.lastErrorNotice.set(channel.id, now);
+    await channel.send({ content: GENERIC_ERROR, allowedMentions: { parse: [] } }).catch(() => undefined);
+  }
+
   private async recentLines(channel: any, webhookId: string, c: Character): Promise<ChatLine[]> {
     const fetched = await channel.messages.fetch({ limit: this.opts.historyLimit });
     const msgs = [...fetched.values()].sort((a: Message, b: Message) => a.createdTimestamp - b.createdTimestamp);
@@ -209,6 +247,7 @@ export class CharacterBot {
       .map((m: Message) => {
         const fromCharacter = m.webhookId === webhookId && m.author.username === safeWebhookName(c.name);
         return {
+          id: m.id,
           authorName: m.member?.displayName ?? m.author.displayName ?? m.author.username,
           content: m.content,
           fromCharacter,

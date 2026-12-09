@@ -1,21 +1,34 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Store } from "./store";
 import { CharacterService, DEFAULT_FIELDS } from "./service";
-import type { ReplyRequest, ReplyResult } from "./llm";
+import { CliError, CliRequest, CliResult, Runner } from "./claudeCli";
+import { ChatLine } from "./history";
 import { achilles } from "./presets/achilles";
 
-class FakeModel {
-  calls: ReplyRequest[] = [];
-  constructor(private replies: string[]) {}
-  async reply(req: ReplyRequest): Promise<ReplyResult> {
+type Step = string | Error | { text: string; tokens: number };
+
+class FakeRunner implements Runner {
+  calls: CliRequest[] = [];
+  private n = 0;
+  constructor(private steps: Step[] = []) {}
+  async run(req: CliRequest): Promise<CliResult> {
     this.calls.push(req);
-    return { ok: true, text: this.replies.shift() ?? "..." };
+    const step = this.steps.shift() ?? "...\n\nMOOD: 2\nKNOWS: -\nOWES: -\nGRUDGES: none";
+    if (step instanceof Error) throw step;
+    const { text, tokens } = typeof step === "string" ? { text: step, tokens: 1000 } : step;
+    return { text, sessionId: req.resumeSessionId ?? `s${++this.n}`, contextTokens: tokens };
   }
 }
 
-const systemText = (r: ReplyRequest) => r.system.map((b) => b.text).join("\n\n");
+let id = 100;
+const line = (authorName: string, content: string, fromCharacter = false): ChatLine => ({
+  id: String(id++),
+  authorName,
+  content,
+  fromCharacter,
+});
 
 let dir: string;
 beforeEach(() => {
@@ -23,86 +36,168 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+async function setup(runner: Runner, opts?: { contextLimit: number; freshSessionLines: number }) {
+  const s = new CharacterService(new Store(dir), runner, opts);
+  const c = await s.createCharacter("1", "Achilles", { ...DEFAULT_FIELDS, who: "Achilles", voice: "A: b" }, "u");
+  await s.assign("1", "10", { characterId: c.id, trigger: "all" });
+  return { s, c };
+}
+
+it("starts a CLI session with the system prompt file and resumes it with only new lines", async () => {
+  const runner = new FakeRunner();
+  const { s, c } = await setup(runner);
+  const lines = [line("Dana", "Hail, son of Peleus.")];
+  await s.reply("1", "10", c, lines);
+  expect(runner.calls[0].resumeSessionId).toBeUndefined();
+  expect(readFileSync(runner.calls[0].systemPromptFile, "utf8")).toContain("WHO: Achilles");
+  expect(runner.calls[0].prompt).toContain("<channel>\nDana: Hail, son of Peleus.\n</channel>");
+
+  lines.push(line("Achilles", "What do you want?", true), line("Lee", "Will you fight?"));
+  await s.reply("1", "10", c, lines);
+  expect(runner.calls[1].resumeSessionId).toBe("s1");
+  expect(runner.calls[1].prompt).toContain("<channel>\nLee: Will you fight?\n</channel>");
+  expect(runner.calls[1].prompt).not.toContain("Hail");
+});
+
+it("recaps and starts a new session once the context reaches the limit", async () => {
+  const runner = new FakeRunner([
+    { text: "Big reply.\n\nMOOD: 3\nKNOWS: -\nOWES: -\nGRUDGES: Dana mocked me", tokens: 50_200 },
+    "RECAP: Dana mocked Achilles about Briseis.",
+    "Fresh reply.\n\nMOOD: 3\nKNOWS: -\nOWES: -\nGRUDGES: Dana mocked me",
+  ]);
+  const { s, c } = await setup(runner, { contextLimit: 50_000, freshSessionLines: 12 });
+  const lines = [line("Dana", "Lost your girl, did you?")];
+  const out = await s.reply("1", "10", c, lines);
+  expect(out).toMatchObject({ kind: "reply", body: "Big reply.", recapped: true });
+  expect(runner.calls[1].resumeSessionId).toBe("s1");
+  expect(runner.calls[1].prompt).toContain("Out of character");
+  const st = await s.session("1", "10");
+  expect(st).toMatchObject({ sessionId: null, recap: "RECAP: Dana mocked Achilles about Briseis.", contextTokens: 0 });
+
+  lines.push(line("Achilles", "Big reply.", true), line("Dana", "Still sulking?"));
+  await s.reply("1", "10", c, lines);
+  const third = runner.calls[2];
+  expect(third.resumeSessionId).toBeUndefined();
+  expect(third.prompt).toContain("<recap>");
+  expect(third.prompt).toContain("Dana mocked Achilles about Briseis.");
+  expect(third.prompt).toContain("GRUDGES: Dana mocked me"); // ledger carried into the new session
+  expect(third.prompt).toContain("Achilles (you): Big reply.");
+  expect((await s.session("1", "10"))!.sessionsStarted).toBe(2);
+});
+
+it("starts fresh once if resuming a saved session fails", async () => {
+  const runner = new FakeRunner(["One.\n\nMOOD: 1\nKNOWS: -\nOWES: -\nGRUDGES: none", new CliError("no such session"), "Two."]);
+  const { s, c } = await setup(runner);
+  const lines = [line("A", "hi")];
+  await s.reply("1", "10", c, lines);
+  lines.push(line("A", "again"));
+  const out = await s.reply("1", "10", c, lines);
+  expect(out).toMatchObject({ kind: "reply", body: "Two." });
+  expect(runner.calls[2].resumeSessionId).toBeUndefined();
+});
+
+it("returns an error with details for the log when the CLI fails", async () => {
+  const runner = new FakeRunner([new CliError("CLI reported an error", { result: "Not logged in" })]);
+  const { s, c } = await setup(runner);
+  const out = await s.reply("1", "10", c, [line("A", "hi")]);
+  expect(out).toEqual({ kind: "error", reason: "CLI reported an error", details: { result: "Not logged in" } });
+  expect(await s.ledger("1", "10")).toBeNull();
+});
+
 it("keeps the ledger between sessions and carries grudges forward", async () => {
-  const ledger1 = "MOOD: 5\nKNOWS: nothing\nOWES: nothing\nGRUDGES: Dana called me a coward";
-  const model1 = new FakeModel([`Coward? Say it again.\n\n${ledger1}`]);
-  const s1 = new CharacterService(new Store(dir), model1);
-  const c = await s1.createCharacter("1", "Achilles", { ...DEFAULT_FIELDS, who: "Achilles", voice: "A: b" }, "u");
-  await s1.assign("1", "10", { characterId: c.id, trigger: "all" });
-  const out = await s1.reply("1", "10", c, [{ authorName: "Dana", content: "You are a coward.", fromCharacter: false }]);
-  expect(out).toMatchObject({ kind: "reply", body: "Coward? Say it again." });
+  const runner1 = new FakeRunner(["Coward? Say it again.\n\nMOOD: 5\nKNOWS: -\nOWES: -\nGRUDGES: Dana called me a coward"]);
+  const { s: s1, c } = await setup(runner1);
+  await s1.reply("1", "10", c, [line("Dana", "You are a coward.")]);
 
   // A fresh process reading the same data dir: the insult is still warm.
-  const model2 = new FakeModel(["Hm.\n\nMOOD: 4\nKNOWS: nothing\nOWES: nothing\nGRUDGES: Dana called me a coward"]);
-  const s2 = new CharacterService(new Store(dir), model2);
-  await s2.reply("1", "10", c, [{ authorName: "Dana", content: "Hello again.", fromCharacter: false }]);
-  expect(systemText(model2.calls[0])).toContain("GRUDGES: Dana called me a coward");
+  const runner2 = new FakeRunner();
+  const s2 = new CharacterService(new Store(dir), runner2);
+  await s2.reply("1", "10", c, [line("Dana", "Hello again.")]);
+  expect(runner2.calls[0].prompt).toContain("GRUDGES: Dana called me a coward");
   expect((await s2.ledger("1", "10"))!.replyCount).toBe(2);
 });
 
 it("keeps the last good ledger when the model forgets it", async () => {
-  const model = new FakeModel(["One.\n\nMOOD: 2\nKNOWS: a\nOWES: b\nGRUDGES: c", "Two, no ledger."]);
-  const s = new CharacterService(new Store(dir), model);
-  const c = await s.createCharacter("1", "X", { ...DEFAULT_FIELDS, who: "x", voice: "y" }, "u");
-  const line = [{ authorName: "A", content: "hi", fromCharacter: false }];
-  await s.reply("1", "5", c, line);
-  await s.reply("1", "5", c, line);
-  expect((await s.ledger("1", "5"))!.block).toContain("GRUDGES: c");
+  const runner = new FakeRunner(["One.\n\nMOOD: 2\nKNOWS: a\nOWES: b\nGRUDGES: c", "Two, no ledger."]);
+  const { s, c } = await setup(runner);
+  const lines = [line("A", "hi")];
+  await s.reply("1", "10", c, lines);
+  lines.push(line("A", "more"));
+  await s.reply("1", "10", c, lines);
+  expect((await s.ledger("1", "10"))!.block).toContain("GRUDGES: c");
 });
 
 it("asks a question on every third reply", async () => {
-  const model = new FakeModel([]);
-  const s = new CharacterService(new Store(dir), model);
-  const c = await s.createCharacter("1", "X", { ...DEFAULT_FIELDS, who: "x", voice: "y" }, "u");
-  const line = [{ authorName: "A", content: "hi", fromCharacter: false }];
-  for (let n = 0; n < 3; n++) await s.reply("1", "5", c, line);
-  const asks = model.calls.map((r) => systemText(r).includes("should end (before the ledger) with a pointed question"));
-  expect(asks).toEqual([false, false, true]);
+  const runner = new FakeRunner();
+  const { s, c } = await setup(runner);
+  const lines: ChatLine[] = [];
+  for (let n = 0; n < 3; n++) {
+    lines.push(line("A", `msg ${n}`));
+    await s.reply("1", "10", c, lines);
+  }
+  expect(runner.calls.map((r) => r.prompt.includes("with a pointed question"))).toEqual([false, false, true]);
+});
+
+it("skips when there is nothing new", async () => {
+  const runner = new FakeRunner();
+  const { s, c } = await setup(runner);
+  const lines = [line("A", "hi")];
+  await s.reply("1", "10", c, lines);
+  expect(await s.reply("1", "10", c, lines)).toMatchObject({ kind: "skip" });
+  expect(runner.calls).toHaveLength(1);
 });
 
 it("sends matching source passages with the chapter heading", async () => {
-  const model = new FakeModel([]);
-  const s = new CharacterService(new Store(dir), model);
-  const c = await s.createCharacter("1", "Achilles", { ...DEFAULT_FIELDS, who: "x", voice: "y" }, "u");
+  const runner = new FakeRunner();
+  const { s, c } = await setup(runner);
   await s.addSource("1", c.id, "iliad.txt", "BOOK IX\n\nUlysses offered tripods and horses and gold.\n\nBOOK X\n\nNight raid.");
   const fresh = (await s.store.get("1")).characters[c.id];
-  await s.reply("1", "5", fresh, [{ authorName: "A", content: "What did Ulysses offer you?", fromCharacter: false }]);
-  expect(systemText(model.calls[0])).toContain("[BOOK IX, iliad.txt]");
+  await s.reply("1", "10", fresh, [line("A", "What did Ulysses offer you?")]);
+  expect(runner.calls[0].prompt).toContain("[BOOK IX, iliad.txt]");
 });
 
-it("a new character in a channel starts a fresh ledger", async () => {
-  const model = new FakeModel(["a\n\nMOOD: 1\nKNOWS: k\nOWES: o\nGRUDGES: g"]);
-  const s = new CharacterService(new Store(dir), model);
-  const a = await s.createCharacter("1", "A", { ...DEFAULT_FIELDS, who: "x", voice: "y" }, "u");
+it("editing a character makes the next reply start a new session", async () => {
+  const runner = new FakeRunner();
+  const { s, c } = await setup(runner);
+  const lines = [line("A", "hi")];
+  await s.reply("1", "10", c, lines);
+  await s.updateCharacter("1", c.id, { never: "Never smile." });
+  lines.push(line("A", "again"));
+  await s.reply("1", "10", (await s.store.get("1")).characters[c.id], lines);
+  expect(runner.calls[1].resumeSessionId).toBeUndefined();
+  expect(readFileSync(runner.calls[1].systemPromptFile, "utf8")).toContain("Never smile.");
+});
+
+it("a new character in a channel starts a fresh ledger and session", async () => {
+  const runner = new FakeRunner();
+  const { s, c } = await setup(runner);
   const b = await s.createCharacter("1", "B", { ...DEFAULT_FIELDS, who: "x", voice: "y" }, "u");
-  await s.assign("1", "5", { characterId: a.id, trigger: "all" });
-  await s.reply("1", "5", a, [{ authorName: "A", content: "hi", fromCharacter: false }]);
-  await s.assign("1", "5", { characterId: b.id, trigger: "all" });
-  expect(await s.ledger("1", "5")).toBeNull();
+  await s.reply("1", "10", c, [line("A", "hi")]);
+  await s.assign("1", "10", { characterId: b.id, trigger: "all" });
+  expect(await s.ledger("1", "10")).toBeNull();
+  expect(await s.session("1", "10")).toBeNull();
 });
 
 it("threads inherit the parent channel's character", async () => {
-  const s = new CharacterService(new Store(dir), new FakeModel([]));
-  const a = await s.createCharacter("1", "A", { ...DEFAULT_FIELDS, who: "x", voice: "y" }, "u");
-  await s.assign("1", "parent", { characterId: a.id, trigger: "mention" });
+  const { s, c } = await setup(new FakeRunner());
+  await s.assign("1", "parent", { characterId: c.id, trigger: "mention" });
   const found = await s.assignmentFor("1", "thread", "parent");
-  expect(found?.character.id).toBe(a.id);
+  expect(found?.character.id).toBe(c.id);
   expect(found?.assignedChannelId).toBe("parent");
 });
 
 it("installs the Achilles preset and verifies VOICE lines against the source", async () => {
-  const s = new CharacterService(new Store(dir), new FakeModel([]));
+  const s = new CharacterService(new Store(dir), new FakeRunner());
   const good = "BOOK I\n\n" + achilles.quotations.join("\n");
   const r = await s.installPreset("1", "achilles", "u", async () => good);
   expect(r.missingQuotations).toEqual([]);
   expect((await s.store.get("1")).characters.achilles.sourceFiles).toEqual(["iliad-butler.txt"]);
-
   const r2 = await s.installPreset("1", "achilles", "u", async () => "BOOK I\n\nsomething else");
   expect(r2.missingQuotations).toHaveLength(4);
   expect(r2.character.id).toBe("achilles-2");
 });
 
 it("rejects unsafe ids on disk", async () => {
-  const s = new CharacterService(new Store(dir), new FakeModel([]));
+  const s = new CharacterService(new Store(dir), new FakeRunner());
   await expect(s.store.get("../etc")).rejects.toThrow("Invalid guild id");
 });

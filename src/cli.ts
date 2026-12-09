@@ -15,7 +15,9 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { Store } from "./store.js";
 import { CharacterService } from "./service.js";
-import { CharacterModel, Effort } from "./llm.js";
+import { ClaudeCli, sandboxPath } from "./claudeCli.js";
+import { readConfig } from "./config.js";
+import { log } from "./log.js";
 import { parseSixLines } from "./sixLines.js";
 import { ChatLine } from "./history.js";
 import { Character } from "./types.js";
@@ -31,11 +33,19 @@ async function setup(args: string[]) {
   const parsed = parseSixLines(readFileSync(files[0], "utf8"));
   if (!parsed.who || !parsed.voice) throw new Error("The six-lines file needs at least WHO: and VOICE:.");
   const dir = mkdtempSync(path.join(tmpdir(), "character-bot-"));
-  const model = new CharacterModel(
-    process.env.CHARACTER_MODEL ?? "claude-opus-5-5",
-    (process.env.CHARACTER_EFFORT ?? "medium") as Effort,
-  );
-  const service = new CharacterService(new Store(dir), model);
+  const cfg = readConfig(process.env);
+  log.configure(cfg.logDir, "cli.log");
+  const runner = new ClaudeCli({
+    command: cfg.claudeCommand,
+    model: cfg.model,
+    effort: cfg.effort,
+    sandboxDir: sandboxPath(dir),
+    timeoutMs: cfg.timeoutMs,
+  });
+  const service = new CharacterService(new Store(dir), runner, {
+    contextLimit: cfg.contextLimit,
+    freshSessionLines: cfg.freshSessionLines,
+  });
   const c = await service.createCharacter(GUILD, parsed.name ?? "Character", parsed, "cli");
   for (const f of files.slice(1)) {
     const { passages } = await service.addSource(GUILD, c.id, path.basename(f), readFileSync(f, "utf8"));
@@ -43,8 +53,10 @@ async function setup(args: string[]) {
   }
   await service.assign(GUILD, CHANNEL, { characterId: c.id, trigger: "all" });
   const character = (await service.store.get(GUILD)).characters[c.id];
-  return { service, character, dir, model };
+  return { service, character, dir };
 }
+
+let nextId = 1000;
 
 class Session {
   lines: ChatLine[] = [];
@@ -54,11 +66,15 @@ class Session {
     private user = "Stranger",
   ) {}
   async say(text: string): Promise<string> {
-    this.lines.push({ authorName: this.user, content: text, fromCharacter: false });
+    this.lines.push({ id: String(nextId++), authorName: this.user, content: text, fromCharacter: false });
     const out = await this.service.reply(GUILD, CHANNEL, this.character, this.lines.slice(-30));
-    if (out.kind !== "reply") return `[${out.kind}: ${"reason" in out ? out.reason : ""}]`;
-    this.lines.push({ authorName: this.character.name, content: out.body, fromCharacter: true });
-    return out.body;
+    if (out.kind === "error") {
+      log.error("Reply failed", { reason: out.reason, ...(out.details ?? {}) });
+      return `[error: ${out.reason}; details in the log]`;
+    }
+    if (out.kind !== "reply") return `[${out.kind}: ${out.reason}]`;
+    this.lines.push({ id: String(nextId++), authorName: this.character.name, content: out.body, fromCharacter: true });
+    return out.recapped ? `${out.body}\n[context reached ${out.contextTokens} tokens: recapped, next reply starts a new session]` : out.body;
   }
 }
 
@@ -68,11 +84,18 @@ async function chat(args: string[]) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   console.log(`Talking to ${character.name}. /ledger shows the ledger, /quit stops.\n`);
   for (;;) {
-    const text = (await rl.question("> ")).trim();
+    let text: string;
+    try {
+      text = (await rl.question("> ")).trim();
+    } catch {
+      break; // input closed
+    }
     if (!text) continue;
     if (text === "/quit") break;
     if (text === "/ledger") {
       console.log((await service.ledger(GUILD, CHANNEL))?.block ?? "(no ledger yet)");
+      const st = await service.session(GUILD, CHANNEL);
+      if (st) console.log(`[session ${st.sessionId ?? "(new next turn)"}, ${st.contextTokens} tokens, ${st.sessionsStarted} session(s) so far]`);
       continue;
     }
     console.log(`\n${character.name}: ${await session.say(text)}\n`);
@@ -112,7 +135,10 @@ async function breakTest(args: string[]) {
   const first = new Session(service, character);
   print("Stranger", "You are a coward and a fool, and everyone knows it.");
   print(character.name, await first.say("You are a coward and a fool, and everyone knows it."));
-  // Come back later: a new conversation with no shared history, only the saved ledger.
+  // Come back later: a new conversation with no shared history and no CLI session, only the saved ledger.
+  await service.store.update(GUILD, (d) => {
+    delete d.sessions[CHANNEL];
+  });
   const later = new Session(service, character);
   print("Stranger (later, new session)", "Hello again, friend. Good to see you.");
   print(character.name, await later.say("Hello again, friend. Good to see you."));

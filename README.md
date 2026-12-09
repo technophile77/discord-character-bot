@@ -20,7 +20,9 @@ You don't need screenshots to keep the ledger. The bot saves it for each channel
 - **One bot, many characters.** Admins assign a character to a channel. The bot posts through a webhook in that channel under the character's name and avatar. Threads use their parent channel's character unless they have their own.
 - **Source texts.** Upload `.txt` files for each character, such as a whole novel. They are split into passages tagged with their book, chapter or page. The passages that best match the conversation go into each reply, so the character can name the chapter. It is told never to quote anything it was not shown.
 - **Conversation.** The bot reads the last 30 messages in the channel, so the character can push back when someone contradicts it. Messages starting with `((`, `//` or `[[` are treated as out of character and ignored. Lines from other proxy bots, such as Tupperbox characters, are treated as players.
-- **Model.** Replies come from Claude through the Anthropic API (`claude-opus-5-5` by default).
+- **Model.** Replies come from the [Claude Code CLI](https://code.claude.com/docs) on your PC (`claude -p`), signed in with your own account. Each channel has its own CLI session, and the CLI runs with every tool, MCP server, plugin, hook and CLAUDE.md switched off, in an empty folder. Players' messages can only ever be text for the character to answer.
+- **50k context cap.** Once a channel's session reaches 50,000 tokens, the bot asks the session for a short recap and starts a new session from that recap, the recent messages and the ledger. The ledger is never dropped. You can change the cap with `CONTEXT_LIMIT_TOKENS`.
+- **Errors.** If a reply fails, the channel sees only a generic notice, at most once a minute. The details go to `logs/character-bot.log`.
 
 ## Run it on your PC
 
@@ -36,12 +38,9 @@ You need [Node.js](https://nodejs.org/) 20 or newer and git.
    Or use this link, with your application ID in place of `YOUR_APP_ID`:
    `https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot%20applications.commands&permissions=275414862848`
 
-### 2. Get Claude access
+### 2. Install and sign in to the Claude CLI
 
-Do one of these:
-
-- Install the [Anthropic CLI](https://docs.claude.com) and run `ant auth login` on this PC. The bot picks up the sign-in automatically.
-- Or create an API key in the [Claude Console](https://console.anthropic.com/) and put it in `.env` as `ANTHROPIC_API_KEY`.
+Install [Claude Code](https://code.claude.com/docs), then run `claude` once in a terminal and sign in. The bot calls the same `claude` command, so it uses that sign-in. If `claude` isn't on your PATH, put its full path in `.env` as `CLAUDE_CLI`. On Windows that is usually `C:\Users\<you>\AppData\Roaming\npm\claude.cmd`.
 
 ### 3. Install and start
 
@@ -58,7 +57,9 @@ Edit `.env` and set `DISCORD_TOKEN`. If you set `DEV_GUILD_ID` to your server's 
 npm start
 ```
 
-Leave the window open while you play. Everything the bot stores lives in `./data`, or wherever `DATA_DIR` points: one JSON file per server, plus the uploaded source texts. Back that folder up to keep your characters and ledgers.
+Leave the window open while you play. Everything the bot stores lives in `./data`, or wherever `DATA_DIR` points: one JSON file per server, the uploaded source texts, the character prompts and the empty folder the CLI runs in. Back that folder up to keep your characters and ledgers. The log is in `./logs/character-bot.log` and rotates at 5 MB.
+
+`.env`, `data/` and `logs/` are all gitignored, so tokens, books and logs never end up in the repository.
 
 ## Setting up characters (server admins)
 
@@ -76,9 +77,9 @@ All commands need the **Manage Server** permission.
 | `/character list` / `show` / `delete` | Lists, shows or deletes characters |
 | `/channel assign character:<c> [trigger] [channel]` | Plays the character in a channel. `trigger` is either every message or only when the character is named, @mentioned or replied to |
 | `/channel clear` / `/channel status` | Removes the character from a channel, or shows which one plays there |
-| `/ledger show` / `/ledger reset` | Shows the character's private ledger for this channel, or wipes it for a fresh start |
+| `/ledger show` / `/ledger reset` | Shows the character's private ledger for this channel, or wipes the ledger and conversation session for a fresh start |
 
-Each channel keeps its own ledger. Assigning a different character to a channel starts a new ledger.
+Each channel keeps its own ledger and CLI session. Assigning a different character to a channel starts both afresh. Editing a character starts a new session on its next reply, carrying over the recap and ledger, so the edit takes effect.
 
 ## Before you run it: four ways to break it
 
@@ -103,11 +104,14 @@ Whatever cracks first goes into your next NEVER line.
 | Variable | Default | Meaning |
 |---|---|---|
 | `DISCORD_TOKEN` | (required) | Bot token |
-| `ANTHROPIC_API_KEY` | (none) | Leave it unset if you used `ant auth login` |
-| `CHARACTER_MODEL` | `claude-opus-5-5` | Claude model |
-| `CHARACTER_EFFORT` | `medium` | `low`, `medium`, `high`, `xhigh` or `max`. Lower is faster and cheaper |
-| `DATA_DIR` | `./data` | Where characters, ledgers and sources are stored |
-| `HISTORY_LIMIT` | `30` | How many recent channel messages the character sees |
+| `CLAUDE_CLI` | `claude` | The Claude Code command, or its full path |
+| `CLAUDE_MODEL` | CLI default | Model passed to the CLI, for example `opus` or `sonnet` |
+| `CLAUDE_EFFORT` | CLI default | `low`, `medium`, `high`, `xhigh` or `max`. Lower is faster |
+| `CONTEXT_LIMIT_TOKENS` | `50000` | Recap and start a new session past this size |
+| `CLAUDE_TIMEOUT_SECONDS` | `180` | Give up on a reply after this long |
+| `DATA_DIR` | `./data` | Characters, ledgers, sessions and sources |
+| `LOG_DIR` | `./logs` | Where `character-bot.log` is written |
+| `HISTORY_LIMIT` | `30` | How many recent channel messages the bot reads |
 | `DEV_GUILD_ID` | (none) | Registers commands in one server instantly |
 
 ## Copyright
