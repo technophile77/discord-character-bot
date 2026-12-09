@@ -51,7 +51,7 @@ npm run setup
 cp .env.example .env        # Windows PowerShell: Copy-Item .env.example .env
 ```
 
-Edit `.env` and set `DISCORD_TOKEN`. If you set `DEV_GUILD_ID` to your server's ID, slash commands show up right away. Without it they can take up to an hour to appear. Then start the bot:
+Edit `.env` and set `DISCORD_TOKEN`. To make someone other than the application's owner approve servers, set `BOT_OWNER_ID` to their Discord user ID. If you set `DEV_GUILD_ID` to your server's ID, slash commands show up right away. Without it they can take up to an hour to appear. Then start the bot:
 
 ```sh
 npm start
@@ -60,6 +60,18 @@ npm start
 Leave the window open while you play. Everything the bot stores lives in `./data`, or wherever `DATA_DIR` points: one JSON file per server, the uploaded source texts, the character prompts and the empty folder the CLI runs in. Back that folder up to keep your characters and ledgers. The log is in `./logs/character-bot.log` and rotates at 5 MB.
 
 `.env`, `data/` and `logs/` are all gitignored, so tokens, books and logs never end up in the repository.
+
+## Approving servers (bot operator)
+
+The bot can be public, so anyone can invite it, but it does nothing on a server until you approve that server. Replies run on your PC and your Claude account, so this approval step controls who uses them.
+
+- When the bot joins a server, it posts a short notice there and sends you a DM with **Approve** and **Deny and leave** buttons.
+- Until you approve, the bot ignores messages there and answers every command with a "not authorized yet" notice.
+- **Deny** makes the bot leave that server. If the server invites it again, it leaves straight away.
+- `/botadmin list`, `/botadmin approve server_id:<id>` and `/botadmin revoke server_id:<id>` do the same from a DM with the bot. Revoke also makes the bot leave. Only you can use these commands.
+- "You" means the owner of the Discord application, or whoever `BOT_OWNER_ID` names. Approvals are stored in `data/approvals.json`.
+
+The bot can only DM you if you share a server with it, so add it to your own server first and approve that one. To let other people invite it, turn on **Public Bot** in the Developer Portal under **Bot**.
 
 ## Setting up characters (server admins)
 
@@ -104,6 +116,7 @@ Whatever cracks first goes into your next NEVER line.
 | Variable | Default | Meaning |
 |---|---|---|
 | `DISCORD_TOKEN` | (required) | Bot token |
+| `BOT_OWNER_ID` | application owner | Discord user ID that approves servers |
 | `CLAUDE_CLI` | `claude` | The Claude Code command, or its full path |
 | `CLAUDE_MODEL` | CLI default | Model passed to the CLI, for example `opus` or `sonnet` |
 | `CLAUDE_EFFORT` | CLI default | `low`, `medium`, `high`, `xhigh` or `max`. Lower is faster |

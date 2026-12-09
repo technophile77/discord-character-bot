@@ -14,6 +14,8 @@ import { CommandHandler, commandData } from "./commands.js";
 import { ChatLine, isOutOfCharacter, splitForDiscord } from "./history.js";
 import { Character, TriggerMode } from "./types.js";
 import { log } from "./log.js";
+import { Gatekeeper, NOT_AUTHORIZED, adminCommandData } from "./gatekeeper.js";
+import { Approvals } from "./approvals.js";
 
 /** What players see when a reply fails. Details go to the log file only. */
 export const GENERIC_ERROR = "⚠️ The character couldn't answer just now. Please try again in a moment.";
@@ -25,6 +27,8 @@ export interface BotOptions {
   devGuildId?: string;
   /** How long to wait after a message before answering, so bursts and proxy bots settle. */
   debounceMs?: number;
+  /** Who approves servers; defaults to the Discord application's owner. */
+  ownerId?: string;
 }
 
 interface ChannelRun {
@@ -54,15 +58,18 @@ export class CharacterBot {
   private runs = new Map<string, ChannelRun>();
   private lastErrorNotice = new Map<string, number>();
   private commands: CommandHandler;
+  readonly gatekeeper: Gatekeeper;
 
   constructor(
     private service: CharacterService,
     private opts: BotOptions,
+    approvals: Approvals,
   ) {
     this.client = new Client({
       intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
       partials: [Partials.Channel],
     });
+    this.gatekeeper = new Gatekeeper(this.client, approvals, opts.ownerId);
     this.commands = new CommandHandler(service, async (channelId) => {
       // Create the webhook up front so permission problems show at assign time.
       const ch = await this.client.channels.fetch(channelId);
@@ -82,12 +89,28 @@ export class CharacterBot {
       const route = this.opts.devGuildId
         ? Routes.applicationGuildCommands(c.application.id, this.opts.devGuildId)
         : Routes.applicationCommands(c.application.id);
-      await rest.put(route, { body: commandData });
+      await rest.put(route, { body: [...commandData, adminCommandData] });
       log.info(`Registered slash commands ${this.opts.devGuildId ? `in guild ${this.opts.devGuildId}` : "globally"}`);
+      await this.gatekeeper.init();
+    });
+
+    this.client.on(Events.GuildCreate, (g) => {
+      this.gatekeeper.onJoin(g).catch((err) => log.error("Join handling failed", { guild: g.id, error: String(err?.stack ?? err) }));
+    });
+    this.client.on(Events.GuildDelete, (g) => {
+      this.gatekeeper.onLeave(g.id).catch(() => undefined);
     });
 
     this.client.on(Events.InteractionCreate, async (i) => {
       try {
+        if (i.isButton() && i.customId.startsWith("approval:")) return await this.gatekeeper.onButton(i);
+        if (i.isChatInputCommand() && i.commandName === "botadmin") return await this.gatekeeper.onCommand(i);
+        // Nothing else works on a server the operator has not approved.
+        if (i.inGuild() && !(await this.gatekeeper.allowed(i.guildId))) {
+          if (i.isAutocomplete()) return await i.respond([]);
+          if (i.isRepliable()) return await i.reply({ content: NOT_AUTHORIZED, ephemeral: true });
+          return;
+        }
         if (i.isAutocomplete()) await this.commands.autocomplete(i);
         else if (i.isChatInputCommand()) await this.commands.command(i);
         else if (i.isModalSubmit()) await this.commands.modal(i);
@@ -128,6 +151,7 @@ export class CharacterBot {
     if (m.author.bot && !m.webhookId) return;
     if (m.webhookId && m.applicationId && m.applicationId === this.client.application?.id) return;
     if (isOutOfCharacter(m.content)) return;
+    if (!(await this.gatekeeper.allowed(m.guildId))) return;
 
     const parentId = m.channel.isThread() ? m.channel.parentId : null;
     const found = await this.service.assignmentFor(m.guildId, m.channelId, parentId);
@@ -178,6 +202,7 @@ export class CharacterBot {
     try {
       do {
         run.pending = false;
+        if (!(await this.gatekeeper.allowed(guildId))) return; // revoked meanwhile
         const parentId = channel.isThread?.() ? channel.parentId : null;
         const found = await this.service.assignmentFor(guildId, channel.id, parentId);
         if (!found) return;

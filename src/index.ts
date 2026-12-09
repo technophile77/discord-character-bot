@@ -6,6 +6,7 @@ import { ClaudeCli, sandboxPath } from "./claudeCli.js";
 import { CharacterBot } from "./bot.js";
 import { log } from "./log.js";
 import { readConfig } from "./config.js";
+import { Approvals } from "./approvals.js";
 
 loadEnv({ quiet: true });
 
@@ -38,7 +39,8 @@ const bot = new CharacterBot(service, {
   token: cfg.discordToken,
   historyLimit: cfg.historyLimit,
   devGuildId: cfg.devGuildId,
-});
+  ownerId: cfg.ownerId,
+}, Approvals.inDataDir(cfg.dataDir));
 
 log.info("Starting", { dataDir: cfg.dataDir, logDir: cfg.logDir, contextLimit: cfg.contextLimit, model: cfg.model ?? "(CLI default)" });
 

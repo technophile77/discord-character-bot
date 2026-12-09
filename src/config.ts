@@ -14,6 +14,7 @@ export interface Config {
   logDir: string;
   historyLimit: number;
   devGuildId?: string;
+  ownerId?: string;
 }
 
 function int(value: string | undefined, fallback: number, min: number, max: number) {
@@ -36,5 +37,6 @@ export function readConfig(env: NodeJS.ProcessEnv): Config {
     logDir: path.resolve(env.LOG_DIR || "./logs"),
     historyLimit: int(env.HISTORY_LIMIT, 30, 5, 100),
     devGuildId: env.DEV_GUILD_ID || undefined,
+    ownerId: env.BOT_OWNER_ID || undefined,
   };
 }
