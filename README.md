@@ -58,6 +58,8 @@ Edit `.env` and set `DISCORD_TOKEN`. To make someone other than the application'
 npm start
 ```
 
+Only one copy of the bot can run at a time. A second `npm start` exits straight away with "Another copy of the bot is already running", because two copies would reply twice and overwrite each other's ledgers. The lock covers both the data folder and the bot token. If the bot crashes, or the window is closed, the next start notices the old copy is gone and takes over.
+
 Leave the window open while you play. Everything the bot stores lives in `./data`, or wherever `DATA_DIR` points: one JSON file per server, the uploaded source texts, the character prompts and the empty folder the CLI runs in. Back that folder up to keep your characters and ledgers. The log is in `./logs/character-bot.log` and rotates at 5 MB.
 
 `.env`, `data/` and `logs/` are all gitignored, so tokens, books and logs never end up in the repository.

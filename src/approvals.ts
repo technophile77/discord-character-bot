@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { writeFileAtomic } from "./fsAtomic.js";
 
 export interface GuildRecord {
   name: string;
@@ -47,10 +48,7 @@ export class Approvals {
       .then(async () => {
         const d = await this.load();
         const result = fn(d);
-        await fs.mkdir(path.dirname(this.file), { recursive: true });
-        const tmp = `${this.file}.${process.pid}.tmp`;
-        await fs.writeFile(tmp, JSON.stringify(d, null, 2));
-        await fs.rename(tmp, this.file);
+        await writeFileAtomic(this.file, JSON.stringify(d, null, 2));
         return result;
       });
     this.queue = next;
