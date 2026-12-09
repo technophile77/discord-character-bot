@@ -15,6 +15,9 @@ export interface Config {
   historyLimit: number;
   devGuildId?: string;
   ownerId?: string;
+  classifierModel: string | null;
+  followUpMessages: number;
+  followUpMinutes: number;
 }
 
 function int(value: string | undefined, fallback: number, min: number, max: number) {
@@ -38,5 +41,8 @@ export function readConfig(env: NodeJS.ProcessEnv): Config {
     historyLimit: int(env.HISTORY_LIMIT, 30, 5, 100),
     devGuildId: env.DEV_GUILD_ID || undefined,
     ownerId: env.BOT_OWNER_ID || undefined,
+    classifierModel: (env.CLASSIFIER_MODEL ?? "haiku").trim().toLowerCase() === "off" ? null : (env.CLASSIFIER_MODEL || "haiku").trim(),
+    followUpMessages: int(env.FOLLOWUP_MESSAGES, 6, 1, 50),
+    followUpMinutes: int(env.FOLLOWUP_MINUTES, 10, 1, 1440),
   };
 }

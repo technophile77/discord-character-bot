@@ -19,6 +19,7 @@ You don't need screenshots to keep the ledger. The bot saves it for each channel
 
 - **One bot, many characters.** Admins assign a character to a channel. The bot posts through a webhook in that channel under the character's name and avatar. Threads use their parent channel's character unless they have their own.
 - **Source texts.** Upload `.txt` files for each character, such as a whole novel. They are split into passages tagged with their book, chapter or page. The passages that best match the conversation go into each reply, so the character can name the chapter. It is told never to quote anything it was not shown.
+- **Knows when it's being talked to.** By default (the *smart* trigger) the character answers only when it is @mentioned, named, or replied to, or when a message is a follow-up to its own recent conversation. People chatting among themselves in the channel are left alone. Clear cases are settled by simple rules: the person the character just answered keeps talking, and nobody else has cut in. Unclear ones get a quick yes/no check from a small model (Haiku by default). If that check fails, the character stays quiet.
 - **Conversation.** The bot reads the last 30 messages in the channel, so the character can push back when someone contradicts it. Messages starting with `((`, `//` or `[[` are treated as out of character and ignored. Lines from other proxy bots, such as Tupperbox characters, are treated as players.
 - **Model.** Replies come from the [Claude Code CLI](https://code.claude.com/docs) on your PC (`claude -p`), signed in with your own account. Each channel has its own CLI session, and the CLI runs with every tool, MCP server, plugin, hook and CLAUDE.md switched off, in an empty folder. Players' messages can only ever be text for the character to answer.
 - **50k context cap.** Once a channel's session reaches 50,000 tokens, the bot asks the session for a short recap and starts a new session from that recap, the recent messages and the ledger. The ledger is never dropped. You can change the cap with `CONTEXT_LIMIT_TOKENS`.
@@ -87,7 +88,7 @@ All commands need the **Manage Server** permission.
 | `/character source-clear character:<c>` | Removes all source texts |
 | `/character preset preset:Achilles` | Installs Achilles from Butler's public-domain Iliad, downloads the text, and checks every VOICE line against it |
 | `/character list` / `show` / `delete` | Lists, shows or deletes characters |
-| `/channel assign character:<c> [trigger] [channel]` | Plays the character in a channel. `trigger` is either every message or only when the character is named, @mentioned or replied to |
+| `/channel assign character:<c> [trigger] [channel]` | Plays the character in a channel. `trigger` is *smart* (the default: when addressed or following up), *mention* (only when named, @mentioned or replied to) or *every message* |
 | `/channel clear` / `/channel status` | Removes the character from a channel, or shows which one plays there |
 | `/ledger show` / `/ledger reset` | Shows the character's private ledger for this channel, or wipes the ledger and conversation session for a fresh start |
 
@@ -120,6 +121,9 @@ Whatever cracks first goes into your next NEVER line.
 | `CLAUDE_CLI` | `claude` | The Claude Code command, or its full path |
 | `CLAUDE_MODEL` | CLI default | Model passed to the CLI, for example `opus` or `sonnet` |
 | `CLAUDE_EFFORT` | CLI default | `low`, `medium`, `high`, `xhigh` or `max`. Lower is faster |
+| `CLASSIFIER_MODEL` | `haiku` | Model for the quick "is this for the character?" check, or `off` to use the rules only |
+| `FOLLOWUP_MESSAGES` | `6` | How many messages after the character's last post can still be a follow-up |
+| `FOLLOWUP_MINUTES` | `10` | How long after the character's last post a follow-up can come |
 | `CONTEXT_LIMIT_TOKENS` | `50000` | Recap and start a new session past this size |
 | `CLAUDE_TIMEOUT_SECONDS` | `180` | Give up on a reply after this long |
 | `DATA_DIR` | `./data` | Characters, ledgers, sessions and sources |

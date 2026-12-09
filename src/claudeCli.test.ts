@@ -9,6 +9,12 @@ it("runs the CLI with every tool and customization switched off", () => {
   ]);
 });
 
+it("uses a one-off session and model for the quick follow-up check", () => {
+  const args = cliArgs({ sandboxDir: "/x", model: "opus", effort: "low" }, { systemPromptFile: "/c.txt", prompt: "?", model: "haiku", noPersist: true });
+  expect(args.slice(-3)).toEqual(["--model", "haiku", "--no-session-persistence"]);
+  expect(args).not.toContain("--effort");
+});
+
 it("parses a successful result and counts the context", () => {
   const r = parseCliOutput(
     JSON.stringify({

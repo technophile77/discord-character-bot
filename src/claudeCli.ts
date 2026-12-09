@@ -9,6 +9,10 @@ export interface CliRequest {
   prompt: string;
   /** Continue this CLI session; omit to start a new one. */
   resumeSessionId?: string;
+  /** Use this model for this call instead of the configured one. */
+  model?: string;
+  /** One-off call: don't save the session (used for the quick follow-up check). */
+  noPersist?: boolean;
 }
 
 export interface CliResult {
@@ -69,9 +73,11 @@ export function cliArgs(opts: ClaudeCliOptions, req: CliRequest): string[] {
     "--system-prompt-file",
     req.systemPromptFile,
   ];
-  if (opts.model) args.push("--model", opts.model);
-  if (opts.effort) args.push("--effort", opts.effort);
+  const model = req.model ?? opts.model;
+  if (model) args.push("--model", model);
+  if (opts.effort && !req.model) args.push("--effort", opts.effort);
   if (req.resumeSessionId) args.push("--resume", req.resumeSessionId);
+  if (req.noPersist) args.push("--no-session-persistence");
   return args;
 }
 

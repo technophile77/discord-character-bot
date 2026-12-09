@@ -110,8 +110,9 @@ export const commandData = [
             .setName("trigger")
             .setDescription("When the character answers")
             .addChoices(
-              { name: "Every message", value: "all" },
+              { name: "Smart: when addressed or following up (default)", value: "smart" },
               { name: "Only when named, mentioned or replied to", value: "mention" },
+              { name: "Every message", value: "all" },
             ),
         )
         .addChannelOption((o) =>
@@ -382,10 +383,11 @@ export class CommandHandler {
   private async assign(i: ChatInputCommandInteraction) {
     const c = await this.character(i);
     const channelId = i.options.getChannel("channel")?.id ?? i.channelId;
-    const trigger = (i.options.getString("trigger") ?? "all") as TriggerMode;
-    await this.service.assign(i.guildId!, channelId, { characterId: c.id, trigger });
+    const chosen = i.options.getString("trigger") as TriggerMode | null;
+    const trigger = chosen ?? "smart";
+    await this.service.assign(i.guildId!, channelId, { characterId: c.id, trigger, triggerChosen: !!chosen });
     await this.onAssigned(channelId);
-    const how = trigger === "all" ? "every message" : "messages that name, mention or reply to them";
+    const how = describeTrigger(trigger);
     await i.reply({
       content: `**${c.name}** now plays in <#${channelId}> and answers ${how}. Messages starting with (( or // are treated as out of character.`,
       ephemeral: true,
@@ -404,7 +406,7 @@ export class CommandHandler {
     if (!found) return i.reply({ content: "No character plays here.", ephemeral: true });
     const inherited = found.assignedChannelId !== i.channelId ? ` (inherited from <#${found.assignedChannelId}>)` : "";
     await i.reply({
-      content: `**${found.character.name}** plays here${inherited}, answering ${found.assignment.trigger === "all" ? "every message" : "when named, mentioned or replied to"}.`,
+      content: `**${found.character.name}** plays here${inherited}, answering ${describeTrigger(found.assignment.trigger)}.`,
       ephemeral: true,
     });
   }
@@ -423,6 +425,12 @@ export class CommandHandler {
     const had = await this.service.resetLedger(i.guildId!, i.channelId);
     await i.reply({ content: had ? "Ledger wiped. The character starts fresh here." : "There was no ledger here.", ephemeral: true });
   }
+}
+
+export function describeTrigger(t: TriggerMode): string {
+  if (t === "all") return "every message";
+  if (t === "mention") return "messages that name, mention or reply to them";
+  return "messages that name, mention or reply to them, and follow-ups to their own conversation (people talking among themselves are left alone)";
 }
 
 function checkUrl(url: string): string {

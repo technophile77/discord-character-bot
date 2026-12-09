@@ -64,6 +64,8 @@ export class Store {
     data.channels ??= {};
     data.ledgers ??= {};
     data.sessions ??= {};
+    // "Every message" used to be the default; channels that never chose it move to smart.
+    for (const a of Object.values(data.channels)) if (a.trigger === "all" && !a.triggerChosen) a.trigger = "smart";
     this.cache.set(guildId, data);
     return data;
   }
@@ -96,6 +98,15 @@ export class Store {
     const dir = path.join(this.dataDir, "prompts");
     await fs.mkdir(dir, { recursive: true });
     const file = path.join(dir, `${assertSafe(guildId, "guild id")}-${assertSafe(characterId, "character id")}.txt`);
+    await fs.writeFile(file, text, "utf8");
+    return file;
+  }
+
+  /** Write a shared prompt file (not tied to a character). */
+  async writeSharedPrompt(name: string, text: string) {
+    const dir = path.join(this.dataDir, "prompts");
+    await fs.mkdir(dir, { recursive: true });
+    const file = path.join(dir, `${assertSafe(name, "prompt name")}.txt`);
     await fs.writeFile(file, text, "utf8");
     return file;
   }
