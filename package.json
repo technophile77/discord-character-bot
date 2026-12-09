@@ -1,0 +1,34 @@
+{
+  "name": "discord-character-bot",
+  "version": "0.1.0",
+  "description": "A Discord bot that role-plays a different character in each channel, grounded in source texts and remembering what you did to it.",
+  "type": "module",
+  "main": "build/index.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node build/index.js",
+    "dev": "tsx src/index.ts",
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand",
+    "typecheck": "tsc --noEmit",
+    "chat": "node build/cli.js chat",
+    "break-test": "node build/cli.js break-test",
+    "setup": "npm install && npm run build"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.19.0",
+    "discord.js": "^14.28.1",
+    "dotenv": "^18.0.10"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^20.19.43",
+    "jest": "^30.5.2",
+    "ts-jest": "^29.4.15",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.9.3"
+  }
+}
