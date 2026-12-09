@@ -35,7 +35,13 @@ export class AlreadyRunningError extends Error {
   ) {
     super(
       `Another copy of the bot is already running${holder ? ` (process ${holder.pid} on ${holder.host}, started ${holder.startedAt})` : ""}. ` +
-        `Stop it before starting a new one. Lock file: ${lockFile}`,
+        `Stop it before starting a new one${
+          holder && holder.host === os.hostname()
+            ? process.platform === "win32"
+              ? ` (for example: taskkill /PID ${holder.pid} /F)`
+              : ` (for example: kill ${holder.pid})`
+            : ""
+        }. Lock file: ${lockFile}`,
     );
     this.name = "AlreadyRunningError";
   }

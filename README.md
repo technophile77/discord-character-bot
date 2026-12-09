@@ -55,8 +55,10 @@ cp .env.example .env        # Windows PowerShell: Copy-Item .env.example .env
 Edit `.env` and set `DISCORD_TOKEN`. To make someone other than the application's owner approve servers, set `BOT_OWNER_ID` to their Discord user ID. If you set `DEV_GUILD_ID` to your server's ID, slash commands show up right away. Without it they can take up to an hour to appear. Then start the bot:
 
 ```sh
-npm start
+node build/index.js
 ```
+
+`npm start` runs the same thing, but on Windows stopping npm can leave the bot's `node` process running in the background. Running `node build/index.js` directly avoids that. If a copy is left running anyway, a new start refuses and tells you its process ID, along with the command to stop it, for example `taskkill /PID 1234 /F`.
 
 Only one copy of the bot can run at a time. A second `npm start` exits straight away with "Another copy of the bot is already running", because two copies would reply twice and overwrite each other's ledgers. The lock covers both the data folder and the bot token. If the bot crashes, or the window is closed, the next start notices the old copy is gone and takes over.
 
