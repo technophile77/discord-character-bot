@@ -197,7 +197,33 @@ it("installs the Achilles preset and verifies VOICE lines against the source", a
   expect(r2.character.id).toBe("achilles-2");
 });
 
+it("asks the quick classifier with a one-off Haiku call, and stays quiet if it fails", async () => {
+  const runner = new FakeRunner(["YES", new CliError("boom")]);
+  const { s } = await setup(runner);
+  const lines = [{ id: "1", authorId: "d", authorName: "Dana", content: "and you?", fromCharacter: false, at: 1 }];
+  expect(await s.isAddressed("Achilles", lines)).toEqual({ answer: true });
+  expect(runner.calls[0]).toMatchObject({ model: "haiku", noPersist: true });
+  expect(runner.calls[0].resumeSessionId).toBeUndefined();
+  expect(await s.isAddressed("Achilles", lines)).toEqual({ answer: null, error: "boom" });
+
+  const off = new CharacterService(new Store(dir), runner, { contextLimit: 50_000, freshSessionLines: 12, classifierModel: null });
+  expect(await off.isAddressed("Achilles", lines)).toEqual({ answer: null });
+  expect(runner.calls).toHaveLength(2);
+});
+
 it("rejects unsafe ids on disk", async () => {
   const s = new CharacterService(new Store(dir), new FakeRunner());
   await expect(s.store.get("../etc")).rejects.toThrow("Invalid guild id");
+});
+
+it("moves channels that took the old 'every message' default to smart", async () => {
+  const { writeFileSync, mkdirSync } = await import("node:fs");
+  mkdirSync(path.join(dir, "guilds"), { recursive: true });
+  writeFileSync(
+    path.join(dir, "guilds", "7.json"),
+    JSON.stringify({ characters: {}, channels: { a: { characterId: "x", trigger: "all" }, b: { characterId: "x", trigger: "all", triggerChosen: true } }, ledgers: {} }),
+  );
+  const data = await new Store(dir).get("7");
+  expect(data.channels.a.trigger).toBe("smart");
+  expect(data.channels.b.trigger).toBe("all");
 });

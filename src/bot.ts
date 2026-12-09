@@ -16,6 +16,7 @@ import { Character, TriggerMode } from "./types.js";
 import { log } from "./log.js";
 import { Gatekeeper, NOT_AUTHORIZED, adminCommandData } from "./gatekeeper.js";
 import { Approvals } from "./approvals.js";
+import { AddressLine, FollowUpOptions, IncomingSignals, decide } from "./addressing.js";
 
 /** What players see when a reply fails. Details go to the log file only. */
 export const GENERIC_ERROR = "⚠️ The character couldn't answer just now. Please try again in a moment.";
@@ -29,6 +30,8 @@ export interface BotOptions {
   debounceMs?: number;
   /** Who approves servers; defaults to the Discord application's owner. */
   ownerId?: string;
+  /** How far back a message can still count as a follow-up (smart trigger). */
+  followUp?: FollowUpOptions;
 }
 
 interface ChannelRun {
@@ -156,26 +159,73 @@ export class CharacterBot {
     const parentId = m.channel.isThread() ? m.channel.parentId : null;
     const found = await this.service.assignmentFor(m.guildId, m.channelId, parentId);
     if (!found) return;
-    const hook = m.webhookId || m.reference ? await this.webhookFor(m.channel).catch(() => null) : null;
+    const trigger = found.assignment.trigger;
+    const needHook = !!m.webhookId || !!m.reference || trigger === "smart";
+    const hook = needHook ? await this.webhookFor(m.channel).catch(() => null) : null;
     if (hook && m.webhookId === hook.webhook.id) return; // our own character posts
-    if (!(await this.triggers(m, found.assignment.trigger, found.character, hook?.webhook.id))) return;
+    if (!(await this.triggers(m, trigger, found.character, hook?.webhook.id))) return;
 
     this.schedule(m.guildId, m.channel);
   }
 
   private async triggers(m: Message, trigger: TriggerMode, c: Character, ownWebhookId?: string): Promise<boolean> {
     if (trigger === "all") return true;
-    if (this.client.user && m.mentions.users.has(this.client.user.id)) return true;
-    if (mentionsName(m.content, c.name)) return true;
-    if (m.reference?.messageId && ownWebhookId) {
+
+    let repliesToCharacter = false;
+    let repliesToSomeoneElse = false;
+    if (m.reference?.messageId) {
       try {
         const ref = await m.fetchReference();
-        if (ref.webhookId === ownWebhookId) return true;
+        repliesToCharacter = !!ownWebhookId && ref.webhookId === ownWebhookId;
+        repliesToSomeoneElse = !repliesToCharacter;
       } catch {
         /* referenced message gone */
       }
     }
-    return false;
+    const botId = this.client.user?.id;
+    const signals: IncomingSignals = {
+      mentionsBot: !!botId && m.mentions.users.has(botId),
+      namesCharacter: mentionsName(m.content, c.name),
+      repliesToCharacter,
+      repliesToSomeoneElse,
+      mentionsOthers: m.mentions.users.some((u) => u.id !== botId) || m.mentions.roles.size > 0,
+    };
+    if (trigger === "mention") return signals.mentionsBot || signals.namesCharacter || signals.repliesToCharacter;
+
+    // smart: direct signals, or a follow-up to the character's own conversation.
+    const quick = decide([], { ...signals, mentionsOthers: false, repliesToSomeoneElse: false });
+    if (quick.answer === true) return true;
+    if (!ownWebhookId) return false;
+    const lines = await this.addressLines(m, ownWebhookId, c);
+    const verdict = decide(lines, signals, this.opts.followUp);
+    if (verdict.answer !== "ask") {
+      log.info("Smart trigger", { channel: m.channelId, message: m.id, answer: verdict.answer, why: verdict.why });
+      return verdict.answer;
+    }
+    const { answer, error } = await this.service.isAddressed(c.name, lines);
+    log.info("Smart trigger", { channel: m.channelId, message: m.id, answer: answer ?? false, why: `classifier (${verdict.why})`, error });
+    return answer === true;
+  }
+
+  /** Recent lines up to and including `m`, for deciding whether `m` is meant for the character. */
+  private async addressLines(m: Message, webhookId: string, c: Character): Promise<AddressLine[]> {
+    const fetched = await m.channel.messages.fetch({ limit: 15, before: m.id });
+    const msgs = [...fetched.values(), m].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+    return msgs
+      .filter((x) => x.content && x.author.id !== this.client.user?.id && !isOutOfCharacter(x.content))
+      .filter((x) => !x.author.bot || !!x.webhookId)
+      .map((x) => {
+        const fromCharacter = x.webhookId === webhookId && x.author.username === safeWebhookName(c.name);
+        return {
+          id: x.id,
+          // Proxy-bot posts (e.g. Tupperbox) share a webhook id, so key them by name too.
+          authorId: x.webhookId ? `${x.webhookId}:${x.author.username}` : x.author.id,
+          authorName: x.member?.displayName ?? x.author.displayName ?? x.author.username,
+          content: x.content,
+          fromCharacter,
+          at: x.createdTimestamp,
+        };
+      });
   }
 
   /** Answer once per burst of messages, never twice at the same time in one channel. */

@@ -5,6 +5,7 @@ import { ChatLine, formatLine, recentTranscript, retrievalQuery, unseenLines } f
 import { RECAP_PROMPT, characterPrompt, shouldAsk, turnPrompt } from "./prompt.js";
 import { splitReply } from "./ledger.js";
 import { CliError, CliResult, Runner } from "./claudeCli.js";
+import { AddressLine, CLASSIFIER_SYSTEM_PROMPT, classifierPrompt, parseYesNo } from "./addressing.js";
 import { PRESETS, PresetId } from "./presets/achilles.js";
 
 export interface CharacterFields {
@@ -21,13 +22,15 @@ export type ReplyOutcome =
   | { kind: "error"; reason: string; details?: Record<string, unknown> };
 
 export interface ServiceOptions {
+  /** Model for the quick "is this for the character?" check; null turns the check off. */
+  classifierModel?: string | null;
   /** Start a new CLI session (from a recap) once a channel's context reaches this many tokens. */
   contextLimit: number;
   /** How many recent channel lines to show a brand-new session. */
   freshSessionLines: number;
 }
 
-export const DEFAULT_SERVICE_OPTIONS: ServiceOptions = { contextLimit: 50_000, freshSessionLines: 12 };
+export const DEFAULT_SERVICE_OPTIONS: ServiceOptions = { contextLimit: 50_000, freshSessionLines: 12, classifierModel: "haiku" };
 
 /** Everything the bot does that is not Discord glue, so it can be tested without Discord. */
 export class CharacterService {
@@ -187,6 +190,29 @@ export class CharacterService {
 
   async session(guildId: string, channelId: string) {
     return (await this.store.get(guildId)).sessions[channelId] ?? null;
+  }
+
+  // ---- addressing -----------------------------------------------------------
+
+  /**
+   * Quick yes/no: is the last line meant for the character? Returns null when
+   * the check is off or fails, and the bot then stays quiet.
+   */
+  async isAddressed(characterName: string, lines: AddressLine[]): Promise<{ answer: boolean | null; error?: string }> {
+    const model = this.opts.classifierModel === undefined ? "haiku" : this.opts.classifierModel;
+    if (!model) return { answer: null };
+    try {
+      const systemPromptFile = await this.store.writeSharedPrompt("classifier", CLASSIFIER_SYSTEM_PROMPT);
+      const r = await this.runner.run({
+        systemPromptFile,
+        prompt: classifierPrompt(characterName, lines),
+        model,
+        noPersist: true,
+      });
+      return { answer: parseYesNo(r.text) };
+    } catch (err: any) {
+      return { answer: null, error: err?.message ?? String(err) };
+    }
   }
 
   // ---- replies --------------------------------------------------------------

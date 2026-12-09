@@ -17,11 +17,17 @@ export interface Character {
   updatedAt: string;
 }
 
-export type TriggerMode = "all" | "mention";
+/**
+ * all: every message. mention: only when named, @mentioned or replied to.
+ * smart: like mention, plus follow-ups to the character's own recent conversation.
+ */
+export type TriggerMode = "all" | "mention" | "smart";
 
 export interface ChannelAssignment {
   characterId: string;
   trigger: TriggerMode;
+  /** The admin picked the trigger explicitly (rather than taking the default). */
+  triggerChosen?: boolean;
 }
 
 /** The ledger is the save file between sessions, kept per channel. */

@@ -34,12 +34,14 @@ const runner = new ClaudeCli({
 const service = new CharacterService(store, runner, {
   contextLimit: cfg.contextLimit,
   freshSessionLines: cfg.freshSessionLines,
+  classifierModel: cfg.classifierModel,
 });
 const bot = new CharacterBot(service, {
   token: cfg.discordToken,
   historyLimit: cfg.historyLimit,
   devGuildId: cfg.devGuildId,
   ownerId: cfg.ownerId,
+  followUp: { window: cfg.followUpMessages, maxAgeMs: cfg.followUpMinutes * 60_000 },
 }, Approvals.inDataDir(cfg.dataDir));
 
 log.info("Starting", { dataDir: cfg.dataDir, logDir: cfg.logDir, contextLimit: cfg.contextLimit, model: cfg.model ?? "(CLI default)" });
