@@ -1,10 +1,10 @@
 import { Store, slugify } from "./store.js";
 import { Character, ChannelAssignment, DEFAULT_ASK, DEFAULT_NEVER, DEFAULT_SOURCE } from "./types.js";
 import { SourceIndex, appearsIn } from "./retrieval.js";
-import { ChatLine, retrievalQuery, toMessages } from "./history.js";
-import { buildSystem, shouldAsk } from "./prompt.js";
+import { ChatLine, formatLine, recentTranscript, retrievalQuery, unseenLines } from "./history.js";
+import { RECAP_PROMPT, characterPrompt, shouldAsk, turnPrompt } from "./prompt.js";
 import { splitReply } from "./ledger.js";
-import { CharacterModel, ReplyResult } from "./llm.js";
+import { CliError, CliResult, Runner } from "./claudeCli.js";
 import { PRESETS, PresetId } from "./presets/achilles.js";
 
 export interface CharacterFields {
@@ -16,9 +16,18 @@ export interface CharacterFields {
 }
 
 export type ReplyOutcome =
-  | { kind: "reply"; character: Character; body: string; ledger: string | null }
+  | { kind: "reply"; character: Character; body: string; ledger: string | null; contextTokens: number; recapped: boolean }
   | { kind: "skip"; reason: string }
-  | { kind: "error"; reason: string };
+  | { kind: "error"; reason: string; details?: Record<string, unknown> };
+
+export interface ServiceOptions {
+  /** Start a new CLI session (from a recap) once a channel's context reaches this many tokens. */
+  contextLimit: number;
+  /** How many recent channel lines to show a brand-new session. */
+  freshSessionLines: number;
+}
+
+export const DEFAULT_SERVICE_OPTIONS: ServiceOptions = { contextLimit: 50_000, freshSessionLines: 12 };
 
 /** Everything the bot does that is not Discord glue, so it can be tested without Discord. */
 export class CharacterService {
@@ -26,7 +35,8 @@ export class CharacterService {
 
   constructor(
     readonly store: Store,
-    private model: Pick<CharacterModel, "reply">,
+    private runner: Runner,
+    private opts: ServiceOptions = DEFAULT_SERVICE_OPTIONS,
   ) {}
 
   // ---- characters ---------------------------------------------------------
@@ -54,6 +64,8 @@ export class CharacterService {
       const c = data.characters[id];
       if (!c) throw new Error(`No character with id "${id}".`);
       Object.assign(c, patch, { updatedAt: new Date().toISOString() });
+      // The CLI keeps a session's system prompt, so edits apply from a fresh session (recap kept).
+      for (const st of Object.values(data.sessions)) if (st.characterId === id) st.sessionId = null;
       return c;
     });
   }
@@ -67,6 +79,7 @@ export class CharacterService {
         .map(([ch]) => ch);
       for (const ch of channels) delete data.channels[ch];
       for (const [ch, l] of Object.entries(data.ledgers)) if (l.characterId === id) delete data.ledgers[ch];
+      for (const [ch, st] of Object.entries(data.sessions)) if (st.characterId === id) delete data.sessions[ch];
       return channels;
     });
     await this.store.deleteSources(guildId, id);
@@ -130,7 +143,10 @@ export class CharacterService {
       const prev = data.channels[channelId];
       data.channels[channelId] = assignment;
       // A new character in the channel starts a fresh ledger.
-      if (prev?.characterId !== assignment.characterId) delete data.ledgers[channelId];
+      if (prev?.characterId !== assignment.characterId) {
+        delete data.ledgers[channelId];
+        delete data.sessions[channelId];
+      }
       return data.characters[assignment.characterId];
     });
   }
@@ -159,12 +175,18 @@ export class CharacterService {
     return (await this.store.get(guildId)).ledgers[channelId] ?? null;
   }
 
+  /** Fresh start: forget the ledger and the conversation session for a channel. */
   async resetLedger(guildId: string, channelId: string) {
     return this.store.update(guildId, (data) => {
-      const had = !!data.ledgers[channelId];
+      const had = !!data.ledgers[channelId] || !!data.sessions[channelId];
       delete data.ledgers[channelId];
+      delete data.sessions[channelId];
       return had;
     });
+  }
+
+  async session(guildId: string, channelId: string) {
+    return (await this.store.get(guildId)).sessions[channelId] ?? null;
   }
 
   // ---- replies --------------------------------------------------------------
@@ -181,37 +203,75 @@ export class CharacterService {
 
   /**
    * Produce the character's next reply for a channel. `lines` are the recent
-   * channel messages, oldest first. The ledger is keyed by `channelId`
-   * (a thread keeps its own ledger).
+   * channel messages, oldest first. The ledger and CLI session are keyed by
+   * `channelId` (a thread keeps its own).
    */
   async reply(guildId: string, channelId: string, character: Character, lines: ChatLine[]): Promise<ReplyOutcome> {
-    const messages = toMessages(lines);
-    if (!messages.length) return { kind: "skip", reason: "nothing to answer" };
-
     const data = await this.store.get(guildId);
-    const state = data.ledgers[channelId];
-    const ledger = state && state.characterId === character.id ? state : null;
-    const replyCount = ledger?.replyCount ?? 0;
+    const ledgerState = data.ledgers[channelId]?.characterId === character.id ? data.ledgers[channelId] : null;
+    const prevSession = data.sessions[channelId]?.characterId === character.id ? data.sessions[channelId] : null;
+    const replyCount = ledgerState?.replyCount ?? 0;
+
+    const unseen = unseenLines(lines, prevSession?.lastMessageId ?? null, this.opts.freshSessionLines);
+    if (!unseen.length) return { kind: "skip", reason: "nothing new to answer" };
 
     const idx = await this.index(guildId, character);
-    const passages = idx.search(retrievalQuery(lines));
-    const system = buildSystem(character, {
-      ledger: ledger?.block ?? null,
-      passages,
-      askThisTurn: shouldAsk(replyCount),
-    });
+    const passages = idx.search(retrievalQuery(lines), 3, 4500);
+    const systemPromptFile = await this.store.writePrompt(guildId, character.id, characterPrompt(character));
 
-    let result: ReplyResult;
+    const buildPrompt = (fresh: boolean) =>
+      turnPrompt({
+        characterName: character.name,
+        // A new session sees the recap plus the recent transcript; an ongoing one only what is new.
+        recap: fresh ? prevSession?.recap ?? null : null,
+        newLines: fresh ? recentTranscript(lines, this.opts.freshSessionLines) : unseen.map(formatLine),
+        ledger: ledgerState?.block || null,
+        passages,
+        askThisTurn: shouldAsk(replyCount),
+      });
+
+    let result: CliResult;
+    let resumed = !!prevSession?.sessionId;
     try {
-      result = await this.model.reply({ system, messages });
+      try {
+        result = await this.runner.run({
+          systemPromptFile,
+          prompt: buildPrompt(!resumed),
+          resumeSessionId: prevSession?.sessionId ?? undefined,
+        });
+      } catch (err) {
+        if (!resumed) throw err;
+        // The saved session may be gone (for example, CLI data cleared): start a fresh one once.
+        resumed = false;
+        result = await this.runner.run({ systemPromptFile, prompt: buildPrompt(true) });
+      }
     } catch (err: any) {
-      return { kind: "error", reason: err?.message ?? String(err) };
+      return {
+        kind: "error",
+        reason: err?.message ?? String(err),
+        details: err instanceof CliError ? err.details : undefined,
+      };
     }
-    if (!result.ok) return { kind: "error", reason: `${result.reason}${result.detail ? ` (${result.detail})` : ""}` };
 
     const { body, ledger: newLedger } = splitReply(result.text);
-    if (!body) return { kind: "error", reason: "reply had no in-character text" };
+    if (!body) return { kind: "error", reason: "reply had no in-character text", details: { text: result.text.slice(0, 2000) } };
 
+    // Over the limit: ask the session for a recap, then drop it so the next turn starts fresh.
+    let recap = prevSession?.recap ?? null;
+    let sessionId: string | null = result.sessionId || null;
+    let recapped = false;
+    if (result.contextTokens >= this.opts.contextLimit && sessionId) {
+      try {
+        const r = await this.runner.run({ systemPromptFile, prompt: RECAP_PROMPT, resumeSessionId: sessionId });
+        recap = r.text;
+      } catch {
+        // Keep the older recap; the ledger still carries mood, debts and grudges.
+      }
+      sessionId = null;
+      recapped = true;
+    }
+
+    const newest = lines[lines.length - 1]?.id ?? prevSession?.lastMessageId ?? null;
     await this.store.update(guildId, (d) => {
       const prev = d.ledgers[channelId];
       const keepPrev = prev && prev.characterId === character.id;
@@ -222,8 +282,17 @@ export class CharacterService {
         replyCount: (keepPrev ? prev.replyCount : 0) + 1,
         updatedAt: new Date().toISOString(),
       };
+      d.sessions[channelId] = {
+        characterId: character.id,
+        sessionId,
+        contextTokens: sessionId ? result.contextTokens : 0,
+        recap,
+        lastMessageId: newest,
+        sessionsStarted: (prevSession?.sessionsStarted ?? 0) + (resumed ? 0 : 1),
+        updatedAt: new Date().toISOString(),
+      };
     });
-    return { kind: "reply", character, body, ledger: newLedger };
+    return { kind: "reply", character, body, ledger: newLedger, contextTokens: result.contextTokens, recapped };
   }
 }
 

@@ -32,10 +32,25 @@ export interface LedgerState {
   updatedAt: string;
 }
 
+/**
+ * The Claude CLI session that holds a channel's conversation. When it grows past
+ * the context limit it is recapped and a new session starts from the recap.
+ */
+export interface SessionState {
+  characterId: string;
+  sessionId: string | null;
+  contextTokens: number;
+  recap: string | null;
+  lastMessageId: string | null; // newest channel message already sent to the session
+  sessionsStarted: number;
+  updatedAt: string;
+}
+
 export interface GuildData {
   characters: Record<string, Character>;
   channels: Record<string, ChannelAssignment>;
   ledgers: Record<string, LedgerState>;
+  sessions: Record<string, SessionState>;
 }
 
 export const DEFAULT_NEVER =

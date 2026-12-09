@@ -58,11 +58,12 @@ export class Store {
       data = JSON.parse(await fs.readFile(this.guildFile(guildId), "utf8"));
     } catch (err: any) {
       if (err?.code !== "ENOENT") throw err;
-      data = { characters: {}, channels: {}, ledgers: {} };
+      data = { characters: {}, channels: {}, ledgers: {}, sessions: {} };
     }
     data.characters ??= {};
     data.channels ??= {};
     data.ledgers ??= {};
+    data.sessions ??= {};
     this.cache.set(guildId, data);
     return data;
   }
@@ -88,6 +89,15 @@ export class Store {
     const tmp = `${file}.${process.pid}.tmp`;
     await fs.writeFile(tmp, JSON.stringify(data, null, 2));
     await fs.rename(tmp, file);
+  }
+
+  /** Write a character's system prompt where the CLI can read it (outside its sandbox). */
+  async writePrompt(guildId: string, characterId: string, text: string) {
+    const dir = path.join(this.dataDir, "prompts");
+    await fs.mkdir(dir, { recursive: true });
+    const file = path.join(dir, `${assertSafe(guildId, "guild id")}-${assertSafe(characterId, "character id")}.txt`);
+    await fs.writeFile(file, text, "utf8");
+    return file;
   }
 
   async saveSource(guildId: string, characterId: string, fileName: string, text: string) {
