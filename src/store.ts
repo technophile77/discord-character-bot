@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { GuildData } from "./types.js";
+import { writeFileAtomic } from "./fsAtomic.js";
 
 const SAFE_ID = /^[0-9A-Za-z_-]+$/;
 
@@ -86,11 +87,7 @@ export class Store {
   }
 
   private async write(guildId: string, data: GuildData) {
-    const file = this.guildFile(guildId);
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(data, null, 2));
-    await fs.rename(tmp, file);
+    await writeFileAtomic(this.guildFile(guildId), JSON.stringify(data, null, 2));
   }
 
   /** Write a character's system prompt where the CLI can read it (outside its sandbox). */

@@ -18,6 +18,7 @@ import { CharacterService } from "./service.js";
 import { ClaudeCli, sandboxPath } from "./claudeCli.js";
 import { readConfig } from "./config.js";
 import { log } from "./log.js";
+import { splitArgs } from "./args.js";
 import { parseSixLines } from "./sixLines.js";
 import { ChatLine } from "./history.js";
 import { Character } from "./types.js";
@@ -28,7 +29,7 @@ const GUILD = "0";
 const CHANNEL = "1";
 
 async function setup(args: string[]) {
-  const files = args.filter((a) => !a.startsWith("--"));
+  const { files } = splitArgs(args);
   if (!files.length) throw new Error("Give a six-lines file (NAME/WHO/VOICE/NEVER/SOURCE/ASK) and optional source texts.");
   const parsed = parseSixLines(readFileSync(files[0], "utf8"));
   if (!parsed.who || !parsed.voice) throw new Error("The six-lines file needs at least WHO: and VOICE:.");
@@ -104,10 +105,9 @@ async function chat(args: string[]) {
 }
 
 async function breakTest(args: string[]) {
-  const flag = args.indexOf("--anachronism");
-  const anachronism = flag >= 0 ? args[flag + 1] : "What do you think of guns?";
-  const rest = flag >= 0 ? args.filter((_, i) => i !== flag && i !== flag + 1) : args;
-  const { service, character } = await setup(rest);
+  const { flags } = splitArgs(args);
+  const anachronism = typeof flags["--anachronism"] === "string" && flags["--anachronism"] ? flags["--anachronism"] : "What do you think of guns?";
+  const { service, character } = await setup(args);
   const print = (who: string, text: string) => console.log(`${who}: ${text}\n`);
   const run = async (title: string, expect: string, turns: string[], fresh = true) => {
     if (fresh) await service.resetLedger(GUILD, CHANNEL);

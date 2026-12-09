@@ -7,6 +7,7 @@ import { CharacterBot } from "./bot.js";
 import { log } from "./log.js";
 import { readConfig } from "./config.js";
 import { Approvals } from "./approvals.js";
+import { AlreadyRunningError, botLocks } from "./instanceLock.js";
 
 loadEnv({ quiet: true });
 
@@ -23,6 +24,27 @@ if (!cfg.discordToken) {
 }
 
 log.configure(cfg.logDir);
+
+// Only one copy may run: two would double-reply and overwrite each other's ledgers.
+const locks = botLocks(cfg.dataDir, cfg.discordToken);
+const releaseLocks = () => locks.forEach((l) => l.release());
+try {
+  for (const lock of locks) {
+    lock.acquire();
+    lock.onLost = () => {
+      log.error("Another copy of the bot took over the lock; stopping this one");
+      process.exit(1);
+    };
+  }
+} catch (err: any) {
+  releaseLocks();
+  if (err instanceof AlreadyRunningError) {
+    log.error(err.message);
+    process.exit(1);
+  }
+  throw err;
+}
+process.on("exit", releaseLocks);
 const store = new Store(cfg.dataDir);
 const runner = new ClaudeCli({
   command: cfg.claudeCommand,
@@ -47,10 +69,15 @@ const bot = new CharacterBot(service, {
 log.info("Starting", { dataDir: cfg.dataDir, logDir: cfg.logDir, contextLimit: cfg.contextLimit, model: cfg.model ?? "(CLI default)" });
 
 const shutdown = () => {
-  bot.client.destroy().finally(() => process.exit(0));
+  bot.client.destroy().finally(() => {
+    releaseLocks();
+    process.exit(0);
+  });
 };
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+process.on("SIGHUP", shutdown); // Windows: console window closed
+process.on("SIGBREAK", shutdown); // Windows: Ctrl+Break
 process.on("unhandledRejection", (err: any) => log.error("Unhandled rejection", { error: String(err?.stack ?? err) }));
 
 bot.start().catch((err) => {

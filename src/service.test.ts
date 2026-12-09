@@ -34,7 +34,7 @@ let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "cb-"));
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
 async function setup(runner: Runner, opts?: { contextLimit: number; freshSessionLines: number }) {
   const s = new CharacterService(new Store(dir), runner, opts);
