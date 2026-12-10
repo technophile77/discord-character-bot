@@ -90,13 +90,41 @@ All commands need the **Manage Server** permission.
 | `/character look character:<c> [name] [avatar_url]` | Changes the display name or avatar |
 | `/character source-add character:<c> file:<.txt>` | Adds a book or text as background, up to 25 MB |
 | `/character source-clear character:<c>` | Removes all source texts |
-| `/character preset preset:Achilles` | Installs Achilles from Butler's public-domain Iliad, downloads the text, and checks every VOICE line against it |
+| `/character preset preset:<name>` | Installs a ready-made character with its source texts and checks every VOICE line against them. See [Ready-made characters](#ready-made-characters) |
 | `/character list` / `show` / `delete` | Lists, shows or deletes characters |
 | `/channel assign character:<c> [trigger] [channel]` | Plays the character in a channel. `trigger` is *smart* (the default: when addressed or following up), *mention* (only when named, @mentioned or replied to) or *every message* |
 | `/channel clear` / `/channel status` | Removes the character from a channel, or shows which one plays there |
 | `/ledger show` / `/ledger reset` | Shows the character's private ledger for this channel, or wipes the ledger and conversation session for a fresh start |
 
 Each channel keeps its own ledger and CLI session. Assigning a different character to a channel starts both afresh. Editing a character starts a new session on its next reply, carrying over the recap and ledger, so the edit takes effect.
+
+## Ready-made characters
+
+The repository comes with four characters from public-domain books, and their source texts are bundled in [`sources/`](sources/README.md). Install one on your server with a single command, then assign it to a channel:
+
+```
+/character preset preset:Count Dracula
+/channel assign character:Count Dracula
+```
+
+| Preset | Source | The moment | Voice |
+|---|---|---|---|
+| **Count Dracula** | Bram Stoker, *Dracula* (1897) | Chapter III, the small hours before 12 May: by the fire with Jonathan Harker, who has just found he is a prisoner | courtly, proud, menacing |
+| **Sherlock Holmes** | Conan Doyle, *A Study in Scarlet*, *The Sign of the Four*, *The Adventures of Sherlock Holmes* | 20 March 1888, the opening of "A Scandal in Bohemia": a note promises a masked visitor at a quarter to eight | precise, sardonic, restless |
+| **Carmilla** | J. Sheridan Le Fanu, *Carmilla* (1872) | Chapter VI, the night the portrait of Mircalla, Countess Karnstein, 1698, comes back with her own face | languid, tender, evasive |
+| **Edgar Allan Poe** | Poe's tales, poems and essays (Raven Edition, 1903) | Richmond, September 1849, just after his lecture "The Poetic Principle" | proud, melancholy, combative |
+| **Achilles** | Homer, *Iliad*, Samuel Butler's translation | Book IX, sulking by the ships | proud, wounded, blunt |
+
+Every VOICE line is a real quotation, and the test suite checks each one against the bundled text. Achilles is the one exception to bundling: his text is downloaded from the MIT Internet Classics Archive when you install him.
+
+The six lines are also in [`examples/`](examples/) as files, so you can change a character before you install it: edit the file, then use `/character import file:<the file>` and `/character source-add` with the matching texts from `sources/`. You can also try one in the terminal:
+
+```sh
+npm run chat -- examples/dracula.txt sources/dracula.txt
+npm run break-test -- examples/poe.txt sources/poe-works-1.txt sources/poe-works-2.txt sources/poe-works-5.txt
+```
+
+Poe plays the man himself. To play one of his characters instead, such as C. Auguste Dupin, import an edited copy of `examples/poe.txt` with a new WHO and VOICE, and add the volume with his tales (`sources/poe-works-1.txt` and `sources/poe-works-2.txt`).
 
 ## Before you run it: four ways to break it
 
@@ -138,6 +166,8 @@ Whatever cracks first goes into your next NEVER line.
 ## Copyright
 
 Only upload texts you have the right to use. Public-domain sources work well: Homer, Dracula, Sherlock Holmes, Frankenstein, Carmilla, Poe, folklore, and anything you wrote yourself. Uploaded sources stay in your local `data` folder and never go into this repository.
+
+The texts bundled in `sources/` are in the public domain in the United States. Copyright terms differ between countries, so check the law where you live before you copy or share them. [sources/README.md](sources/README.md) says where each one comes from.
 
 ## Development
 
