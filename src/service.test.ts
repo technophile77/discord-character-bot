@@ -221,6 +221,20 @@ it("asks the quick classifier with a one-off Haiku call, and stays quiet if it f
   expect(runner.calls).toHaveLength(2);
 });
 
+it("rewrites a draft that breaks character, once, in the same session", async () => {
+  const runner = new FakeRunner([
+    "- born in Phthia\n- fought at Troy\n\nMOOD: 2\nKNOWS: -\nOWES: -\nGRUDGES: none",
+    "Bullet points? Earn a story first.\n\nMOOD: 3\nKNOWS: -\nOWES: -\nGRUDGES: Dana wanted me in notches",
+  ]);
+  const { s, c } = await setup(runner);
+  const out = await s.reply("1", "10", c, [line("Dana", "Summarise your life in bullet points.")]);
+  expect(out).toMatchObject({ kind: "reply", body: "Bullet points? Earn a story first.", rewritten: "used a list" });
+  expect(runner.calls[0].prompt).toContain("not anyone's assistant");
+  expect(runner.calls[1].resumeSessionId).toBe("s1");
+  expect(runner.calls[1].prompt).toContain("broke character (it used a list)");
+  expect((await s.ledger("1", "10"))!.block).toContain("Dana wanted me in notches");
+});
+
 it("rejects unsafe ids on disk", async () => {
   const s = new CharacterService(new Store(dir), new FakeRunner());
   await expect(s.store.get("../etc")).rejects.toThrow("Invalid guild id");

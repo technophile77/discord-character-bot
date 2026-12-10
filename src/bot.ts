@@ -290,6 +290,7 @@ export class CharacterBot {
           character: found.character.id,
           contextTokens: outcome.contextTokens,
           recapped: outcome.recapped,
+          rewritten: outcome.rewritten ?? undefined,
         });
         for (const part of splitForDiscord(outcome.body)) {
           await hook.webhook.send({

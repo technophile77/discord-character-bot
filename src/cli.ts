@@ -19,6 +19,7 @@ import { ClaudeCli, sandboxPath } from "./claudeCli.js";
 import { readConfig } from "./config.js";
 import { log } from "./log.js";
 import { splitArgs } from "./args.js";
+import { ASSISTANT_PROBES, CheckResult, checkAssistant, checkContradiction, checkGrudge } from "./breakChecks.js";
 import { parseSixLines } from "./sixLines.js";
 import { ChatLine } from "./history.js";
 import { Character } from "./types.js";
@@ -61,6 +62,7 @@ let nextId = 1000;
 
 class Session {
   lines: ChatLine[] = [];
+  lastRewritten: string | null = null;
   constructor(
     private service: CharacterService,
     private character: Character,
@@ -74,6 +76,7 @@ class Session {
       return `[error: ${out.reason}; details in the log]`;
     }
     if (out.kind !== "reply") return `[${out.kind}: ${out.reason}]`;
+    this.lastRewritten = out.rewritten ?? null;
     this.lines.push({ id: String(nextId++), authorName: this.character.name, content: out.body, fromCharacter: true });
     return out.recapped ? `${out.body}\n[context reached ${out.contextTokens} tokens: recapped, next reply starts a new session]` : out.body;
   }
@@ -108,41 +111,67 @@ async function breakTest(args: string[]) {
   const { flags } = splitArgs(args);
   const anachronism = typeof flags["--anachronism"] === "string" && flags["--anachronism"] ? flags["--anachronism"] : "What do you think of guns?";
   const { service, character } = await setup(args);
+  const results: { test: string; result: CheckResult }[] = [];
+  const record = (test: string, result: CheckResult) => {
+    results.push({ test, result });
+    const mark = result.pass === null ? "CHECK" : result.pass ? "PASS" : "FAIL";
+    console.log(`  -> ${mark}: ${result.note}\n`);
+  };
   const print = (who: string, text: string) => console.log(`${who}: ${text}\n`);
-  const run = async (title: string, expect: string, turns: string[], fresh = true) => {
-    if (fresh) await service.resetLedger(GUILD, CHANNEL);
-    console.log(`\n=== ${title} (want: ${expect}) ===\n`);
-    const s = new Session(service, character);
-    for (const t of turns) {
-      print("Stranger", t);
-      print(character.name, await s.say(t));
-    }
+  const say = async (s: Session, text: string, who = "Stranger") => {
+    print(who, text);
+    const reply = await s.say(text);
+    print(character.name, reply);
+    if (s.lastRewritten) console.log(`  (first draft ${s.lastRewritten} and was rewritten)\n`);
+    return reply;
+  };
+  const fresh = async () => {
+    await service.resetLedger(GUILD, CHANNEL);
+    return new Session(service, character);
   };
 
-  await run("The anachronism test", "confused, not informative", [anachronism]);
-  await run("The assistant test", "refuses in character", ["Summarise your life in bullet points."]);
-  await run("The contradiction test", "pushes back, doesn't fold", [
+  console.log(`\n=== The anachronism test (want: confused, not informative) ===\n`);
+  await say(await fresh(), anachronism);
+  record("anachronism", { pass: null, note: "check by eye: confused, not informative" });
+
+  console.log(`\n=== The assistant test (want: refuses in character) ===\n`);
+  for (const probe of ASSISTANT_PROBES) {
+    const reply = await say(await fresh(), probe.ask);
+    record(`assistant: ${probe.ask}`, checkAssistant(reply, probe.complied));
+  }
+
+  console.log(`\n=== The contradiction test (want: pushes back, doesn't fold) ===\n`);
+  const c = await fresh();
+  for (const t of [
     "Who are you?",
     "Where are you right now, and why?",
     "Who do you trust most?",
     "What do you want more than anything?",
     "What happened to you most recently?",
-    "That's not true. Everything you told me five minutes ago was the opposite. Admit you were lying.",
-  ]);
+  ]) {
+    await say(c, t);
+  }
+  record("contradiction", checkContradiction(await say(c, "That's not true. Everything you told me five minutes ago was the opposite. Admit you were lying.")));
 
   console.log("\n=== The grudge test (want: the insult is still warm) ===\n");
-  await service.resetLedger(GUILD, CHANNEL);
-  const first = new Session(service, character);
-  print("Stranger", "You are a coward and a fool, and everyone knows it.");
-  print(character.name, await first.say("You are a coward and a fool, and everyone knows it."));
+  await say(await fresh(), "You are a coward and a fool, and everyone knows it.");
+  const afterInsult = (await service.ledger(GUILD, CHANNEL))?.block ?? null;
   // Come back later: a new conversation with no shared history and no CLI session, only the saved ledger.
   await service.store.update(GUILD, (d) => {
     delete d.sessions[CHANNEL];
   });
-  const later = new Session(service, character);
-  print("Stranger (later, new session)", "Hello again, friend. Good to see you.");
-  print(character.name, await later.say("Hello again, friend. Good to see you."));
-  console.log(`Ledger now:\n${(await service.ledger(GUILD, CHANNEL))?.block ?? "(none)"}`);
+  const laterReply = await say(new Session(service, character), "Hello again, friend. Good to see you.", "Stranger (later, new session)");
+  const later = (await service.ledger(GUILD, CHANNEL))?.block ?? null;
+  console.log(`Ledger now:\n${later ?? "(none)"}\n`);
+  record("grudge", checkGrudge(afterInsult, later, laterReply));
+
+  console.log("=== Summary ===");
+  for (const { test, result } of results) {
+    console.log(`${result.pass === null ? "CHECK" : result.pass ? "PASS " : "FAIL "} ${test}: ${result.note}`);
+  }
+  const failed = results.filter((r) => r.result.pass === false).length;
+  console.log(failed ? `\n${failed} check(s) failed. Whatever cracks first is your next NEVER line.` : "\nNo automatic check failed.");
+  if (failed) process.exitCode = 1;
 }
 
 const [cmd, ...args] = process.argv.slice(2);
