@@ -197,6 +197,16 @@ it("installs the Achilles preset and verifies VOICE lines against the source", a
   expect(r2.character.id).toBe("achilles-2");
 });
 
+it("installs a bundled preset from the repository's sources folder without downloading", async () => {
+  const s = new CharacterService(new Store(dir), new FakeRunner());
+  const r = await s.installPreset("1", "carmilla", "u", async () => {
+    throw new Error("should not download");
+  });
+  expect(r.missingQuotations).toEqual([]);
+  expect(r.passages).toBeGreaterThan(50);
+  expect((await s.store.get("1")).characters.carmilla.sourceFiles).toEqual(["carmilla.txt"]);
+});
+
 it("asks the quick classifier with a one-off Haiku call, and stays quiet if it fails", async () => {
   const runner = new FakeRunner(["YES", new CliError("boom")]);
   const { s } = await setup(runner);

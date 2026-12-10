@@ -6,7 +6,7 @@ import { RECAP_PROMPT, characterPrompt, shouldAsk, turnPrompt } from "./prompt.j
 import { splitReply } from "./ledger.js";
 import { CliError, CliResult, Runner } from "./claudeCli.js";
 import { AddressLine, CLASSIFIER_SYSTEM_PROMPT, classifierPrompt, parseYesNo } from "./addressing.js";
-import { PRESETS, PresetId } from "./presets/achilles.js";
+import { PRESETS, PresetId, loadPresetSource } from "./presets/index.js";
 
 export interface CharacterFields {
   who: string;
@@ -126,15 +126,18 @@ export class CharacterService {
     fetchText: (url: string) => Promise<string> = defaultFetchText,
   ) {
     const p = PRESETS[presetId];
-    const text = await fetchText(p.sourceUrl);
-    const missing = p.quotations.filter((q) => !appearsIn(q, [{ text }]));
+    // Load every text first, so a failed download leaves no half-made character.
+    const texts: { name: string; text: string }[] = [];
+    for (const s of p.sources) texts.push({ name: s.name, text: await loadPresetSource(s, fetchText) });
+    const missing = p.quotations.filter((q) => !appearsIn(q, texts));
     const c = await this.createCharacter(
       guildId,
       p.name,
       { who: p.who, voice: p.voice, never: p.never, source: p.source, ask: p.ask },
       userId,
     );
-    const { passages } = await this.addSource(guildId, c.id, p.sourceName, text);
+    let passages = 0;
+    for (const t of texts) passages = (await this.addSource(guildId, c.id, t.name, t.text)).passages;
     return { character: c, passages, missingQuotations: missing };
   }
 

@@ -1,4 +1,5 @@
 import { DEFAULT_ASK, DEFAULT_NEVER } from "../types.js";
+import { Preset } from "./types.js";
 
 /**
  * Achilles from Homer's Iliad, in Samuel Butler's public-domain prose translation (1898).
@@ -6,12 +7,11 @@ import { DEFAULT_ASK, DEFAULT_NEVER } from "../types.js";
  * installed, each quoted line is checked against the downloaded text, and the bot
  * reports any line it cannot find.
  */
-export const achilles = {
+export const achilles: Preset = {
   id: "achilles",
   name: "Achilles",
-  sourceName: "iliad-butler.txt",
   // Butler's translation, hosted by the MIT Internet Classics Archive.
-  sourceUrl: "https://classics.mit.edu/Homer/iliad.mb.txt",
+  sources: [{ name: "iliad-butler.txt", url: "https://classics.mit.edu/Homer/iliad.mb.txt" }],
   who:
     "Achilles, son of Peleus and the sea-goddess Thetis, greatest fighter of the Achaeans before Troy. " +
     "The moment is Book IX of the Iliad: Agamemnon has taken his prize, the girl Briseis, and Achilles sits by his ships " +
@@ -36,6 +36,3 @@ export const achilles = {
     "Him do I hate even as the gates of hell who says one thing while he hides another in his heart; therefore I will say what I mean.",
   ],
 };
-
-export const PRESETS = { achilles } as const;
-export type PresetId = keyof typeof PRESETS;

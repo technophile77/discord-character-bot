@@ -35,6 +35,18 @@ const HEADING_LINE =
   /^\s*((?:BOOK|Book|CHAPTER|Chapter|CANTO|Canto|PART|Part|LETTER|Letter)\s+(?:[IVXLCDM]+|\d+|[A-Z][a-z]+|[A-Z]+)\.?)\s*$/;
 
 /**
+ * A story or poem title in a collection, which has no BOOK or CHAPTER keyword:
+ * a short paragraph at the start of the line, either in capitals ("THE RAVEN.",
+ * "MS. FOUND IN A BOTTLE") or a Roman numeral and a title ("I. A SCANDAL IN
+ * BOHEMIA", "IV. Her Habits—A Saunter").
+ */
+function isTitle(raw: string, para: string): boolean {
+  if (para.length > 80 || /^\s/.test(raw)) return false;
+  if (/^[IVXLC]+\.\s+[A-Z]/.test(para)) return true;
+  return /^[A-Z]/.test(para) && !/[a-z]/.test(para) && (para.match(/[A-Z]/g) ?? []).length >= 4;
+}
+
+/**
  * Split a source text into ~maxChars passages on paragraph boundaries, tracking
  * headings ("Book One", "CHAPTER IX") and, for text extracted from a PDF, page
  * numbers that sit alone on a line.
@@ -72,7 +84,8 @@ export function chunk(file: string, text: string, maxChars = 1400): Passage[] {
     cur = [];
   };
   for (const line of lines) {
-    if (PAGE_NUMBER.test(line)) {
+    // A year alone on a line, under a poem, is not a page number.
+    if (PAGE_NUMBER.test(line) && parseInt(line, 10) < 1000) {
       endPara();
       paragraphs.push({ page: parseInt(line, 10) });
     } else if (HEADING_LINE.test(line)) {
@@ -87,6 +100,12 @@ export function chunk(file: string, text: string, maxChars = 1400): Passage[] {
   }
   endPara();
 
+  // A capitals line that keeps coming back is a running page header, not a title.
+  const seen = new Map<string, number>();
+  let chapterOnly = false;
+  let hasChapters = false;
+  for (const item of paragraphs) if (typeof item === "string") seen.set(item.trim(), (seen.get(item.trim()) ?? 0) + 1);
+
   for (const item of paragraphs) {
     if (typeof item !== "string") {
       page = item.page;
@@ -98,8 +117,21 @@ export function chunk(file: string, text: string, maxChars = 1400): Passage[] {
     if (h) {
       flush();
       heading = h[1].trim();
+      chapterOnly = true;
+      hasChapters = true;
       continue;
     }
+    // Once a text has chapters, a capitals line elsewhere is a signature or a word on a
+    // wall ("RACHE"), not a title.
+    if ((seen.get(item.trim()) ?? 0) <= 2 && (chapterOnly || !hasChapters) && isTitle(item, para)) {
+      flush();
+      const title = para.replace(/\.$/, "");
+      // "CHAPTER VI" then "MINA MURRAY'S JOURNAL" is one heading.
+      heading = chapterOnly ? `${heading.replace(/\.$/, "")}. ${title}` : title;
+      chapterOnly = false;
+      continue;
+    }
+    chapterOnly = false;
     if (para.length > maxChars) {
       // Long paragraph (or a whole PDF page): split on sentence ends.
       const sentences = para.match(/[^.!?]+[.!?]+["'\u201D\u2019)\]]*\s*|[^.!?]+$/g) ?? [para];

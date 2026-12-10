@@ -14,7 +14,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { CharacterService, CharacterFields, DEFAULT_FIELDS } from "./service.js";
 import { formatSixLines, parseSixLines } from "./sixLines.js";
-import { PRESETS, PresetId } from "./presets/achilles.js";
+import { PRESETS, PresetId } from "./presets/index.js";
 import { moodOf } from "./ledger.js";
 import { Character, TriggerMode } from "./types.js";
 
@@ -73,7 +73,7 @@ export const commandData = [
     .addSubcommand((s) =>
       s
         .setName("preset")
-        .setDescription("Install a ready-made public-domain character")
+        .setDescription("Install a ready-made public-domain character with its source texts")
         .addStringOption((o) =>
           o
             .setName("preset")
