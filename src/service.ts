@@ -201,14 +201,14 @@ export class CharacterService {
    * Quick yes/no: is the last line meant for the character? Returns null when
    * the check is off or fails, and the bot then stays quiet.
    */
-  async isAddressed(characterName: string, lines: AddressLine[]): Promise<{ answer: boolean | null; error?: string }> {
+  async isAddressed(characterName: string, lines: AddressLine[], newcomer = false): Promise<{ answer: boolean | null; error?: string }> {
     const model = this.opts.classifierModel === undefined ? "haiku" : this.opts.classifierModel;
     if (!model) return { answer: null };
     try {
       const systemPromptFile = await this.store.writeSharedPrompt("classifier", CLASSIFIER_SYSTEM_PROMPT);
       const r = await this.runner.run({
         systemPromptFile,
-        prompt: classifierPrompt(characterName, lines),
+        prompt: classifierPrompt(characterName, lines, newcomer),
         model,
         noPersist: true,
       });

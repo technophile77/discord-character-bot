@@ -35,14 +35,26 @@ export interface FollowUpOptions {
   window: number;
   /** How long after the character's last post a follow-up can come. */
   maxAgeMs: number;
+  /** Answer the first message after the channel has been silent this long (0 = off). */
+  quietMs: number;
+  /** Answer someone's first message if they haven't spoken for this long (0 = off). */
+  newcomerMs: number;
+  /** Other people talking within this long make a newcomer's message ambiguous. */
+  busyMs: number;
 }
 
-export const DEFAULT_FOLLOWUP: FollowUpOptions = { window: 6, maxAgeMs: 10 * 60 * 1000 };
+export const DEFAULT_FOLLOWUP: FollowUpOptions = {
+  window: 6,
+  maxAgeMs: 10 * 60 * 1000,
+  quietMs: 30 * 60 * 1000,
+  newcomerMs: 60 * 60 * 1000,
+  busyMs: 2 * 60 * 1000,
+};
 
 export type Verdict =
   | { answer: true; why: string }
   | { answer: false; why: string }
-  | { answer: "ask"; why: string };
+  | { answer: "ask"; why: string; newcomer?: boolean };
 
 /**
  * `lines` are recent channel messages, oldest first, ending with the new message.
@@ -56,6 +68,28 @@ export function decide(lines: AddressLine[], signals: IncomingSignals, opts: Fol
 
   const msg = lines[lines.length - 1];
   if (!msg) return { answer: false, why: "no message" };
+  const prev = lines[lines.length - 2];
+
+  // Someone breaks a long silence: the character greets them.
+  if (opts.quietMs > 0 && (!prev || msg.at - prev.at >= opts.quietMs)) {
+    return { answer: true, why: "first message after the channel was quiet" };
+  }
+
+  // Someone arrives (their first message in a while): answer, unless others are mid-conversation.
+  if (opts.newcomerMs > 0) {
+    const spokeRecently = lines
+      .slice(0, -1)
+      .some((l) => !l.fromCharacter && l.authorId === msg.authorId && msg.at - l.at < opts.newcomerMs);
+    if (!spokeRecently) {
+      const othersBusy = lines
+        .slice(0, -1)
+        .some((l) => !l.fromCharacter && l.authorId !== msg.authorId && msg.at - l.at < opts.busyMs);
+      return othersBusy
+        ? { answer: "ask", why: "newcomer while others are talking", newcomer: true }
+        : { answer: true, why: "first message from someone new" };
+    }
+  }
+
   let lastChar = -1;
   for (let i = lines.length - 2; i >= 0; i--) {
     if (lines[i].fromCharacter) {
@@ -82,13 +116,16 @@ export function decide(lines: AddressLine[], signals: IncomingSignals, opts: Fol
 }
 
 /** Prompt for the quick classifier: the recent lines, and a YES/NO question. */
-export function classifierPrompt(characterName: string, lines: AddressLine[]): string {
+export function classifierPrompt(characterName: string, lines: AddressLine[], newcomer = false): string {
   const scrub = (t: string) => t.replace(/<\/?transcript>/gi, "").replace(/\s+/g, " ").trim().slice(0, 500);
   const transcript = lines
     .slice(-12)
     .map((l) => `${l.fromCharacter ? `${characterName} (the character)` : l.authorName}: ${scrub(l.content)}`)
     .join("\n");
-  return `<transcript>\n${transcript}\n</transcript>\n\nIs the LAST message in the transcript addressed to ${characterName}, or a follow-up to ${characterName}'s conversation that ${characterName} should answer? Answer NO if the people are talking among themselves. Reply with exactly YES or NO.`;
+  const arrival = newcomer
+    ? ` The author of the last message has just arrived and has not spoken in a while; a greeting to the room or an opening line that ${characterName} could naturally answer counts as YES.`
+    : "";
+  return `<transcript>\n${transcript}\n</transcript>\n\nIs the LAST message in the transcript addressed to ${characterName}, or a follow-up to ${characterName}'s conversation that ${characterName} should answer?${arrival} Answer NO if the people are talking among themselves. Reply with exactly YES or NO.`;
 }
 
 export const CLASSIFIER_SYSTEM_PROMPT =

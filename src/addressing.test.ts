@@ -1,4 +1,6 @@
-import { decide, classifierPrompt, parseYesNo, AddressLine, IncomingSignals } from "./addressing";
+import { decide, classifierPrompt, parseYesNo, AddressLine, IncomingSignals, DEFAULT_FOLLOWUP } from "./addressing";
+
+const followUpsOnly = { ...DEFAULT_FOLLOWUP, quietMs: 0, newcomerMs: 0 };
 
 const none: IncomingSignals = {
   mentionsBot: false,
@@ -34,7 +36,7 @@ describe("direct signals", () => {
 
 describe("follow-ups", () => {
   it("ignores chatter when the character has not spoken", () => {
-    expect(decide([L("dana", "lunch?"), L("lee", "sure")], none).answer).toBe(false);
+    expect(decide([L("dana", "lunch?"), L("dana", "anyone?"), L("lee", "sure"), L("dana", "ok")], none, followUpsOnly).answer).toBe(false);
   });
 
   it("answers its conversation partner's next message", () => {
@@ -60,12 +62,45 @@ describe("follow-ups", () => {
   it("stays quiet once the conversation has moved on", () => {
     const lines = [L("dana", "Will you fight?"), C("No.")];
     for (let n = 0; n < 7; n++) lines.push(L(n % 2 ? "lee" : "sam", `chat ${n}`));
-    expect(decide(lines, none, { window: 6, maxAgeMs: 600_000 }).answer).toBe(false);
+    expect(decide(lines, none, { ...followUpsOnly, window: 6, maxAgeMs: 600_000 }).answer).toBe(false);
   });
 
   it("stays quiet when the character's last post is old", () => {
     const lines = [L("dana", "Will you fight?"), C("No."), L("dana", "Why?", false, 3_600_000)];
-    expect(decide(lines, none, { window: 6, maxAgeMs: 600_000 }).answer).toBe(false);
+    expect(decide(lines, none, { ...followUpsOnly, window: 6, maxAgeMs: 600_000 }).answer).toBe(false);
+  });
+});
+
+describe("first messages (no name needed)", () => {
+  const MIN = 60_000;
+
+  it("answers the first message after the channel has been quiet", () => {
+    const lines = [L("dana", "night all"), L("lee", "hello?", false, 45 * MIN)];
+    expect(decide(lines, none)).toMatchObject({ answer: true, why: "first message after the channel was quiet" });
+    expect(decide([L("sam", "anyone here?")], none).answer).toBe(true); // nothing before it at all
+  });
+
+  it("answers someone's first message when nobody else is talking", () => {
+    const lines = [L("dana", "a"), L("lee", "b"), L("sam", "Good evening.", false, 5 * MIN)];
+    expect(decide(lines, none)).toMatchObject({ answer: true, why: "first message from someone new" });
+  });
+
+  it("asks the classifier about a newcomer while others are mid-conversation", () => {
+    const lines = [L("dana", "lunch?"), L("lee", "sure"), L("sam", "hi")];
+    expect(decide(lines, none)).toMatchObject({ answer: "ask", newcomer: true });
+    expect(classifierPrompt("Mannie", lines, true)).toContain("has just arrived");
+  });
+
+  it("does not treat a regular as a newcomer, and never overrides talking to someone else", () => {
+    const lines = [L("sam", "hi"), L("dana", "lunch?"), L("lee", "sure"), L("sam", "me too")];
+    expect(decide(lines, none).answer).toBe(false);
+    const quiet = [L("dana", "x"), L("lee", "@dana hey", false, 45 * MIN)];
+    expect(decide(quiet, { ...none, mentionsOthers: true }).answer).toBe(false);
+  });
+
+  it("can be switched off", () => {
+    const lines = [L("dana", "x"), L("lee", "hello?", false, 45 * MIN)];
+    expect(decide(lines, none, followUpsOnly).answer).toBe(false);
   });
 });
 

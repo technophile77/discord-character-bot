@@ -63,7 +63,13 @@ const bot = new CharacterBot(service, {
   historyLimit: cfg.historyLimit,
   devGuildId: cfg.devGuildId,
   ownerId: cfg.ownerId,
-  followUp: { window: cfg.followUpMessages, maxAgeMs: cfg.followUpMinutes * 60_000 },
+  followUp: {
+    window: cfg.followUpMessages,
+    maxAgeMs: cfg.followUpMinutes * 60_000,
+    quietMs: cfg.quietMinutes * 60_000,
+    newcomerMs: cfg.newcomerMinutes * 60_000,
+    busyMs: 2 * 60_000,
+  },
 }, Approvals.inDataDir(cfg.dataDir));
 
 log.info("Starting", { dataDir: cfg.dataDir, logDir: cfg.logDir, contextLimit: cfg.contextLimit, model: cfg.model ?? "(CLI default)" });
