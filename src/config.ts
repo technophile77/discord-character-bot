@@ -18,6 +18,8 @@ export interface Config {
   classifierModel: string | null;
   followUpMessages: number;
   followUpMinutes: number;
+  quietMinutes: number;
+  newcomerMinutes: number;
 }
 
 function int(value: string | undefined, fallback: number, min: number, max: number) {
@@ -44,5 +46,7 @@ export function readConfig(env: NodeJS.ProcessEnv): Config {
     classifierModel: (env.CLASSIFIER_MODEL ?? "haiku").trim().toLowerCase() === "off" ? null : (env.CLASSIFIER_MODEL || "haiku").trim(),
     followUpMessages: int(env.FOLLOWUP_MESSAGES, 6, 1, 50),
     followUpMinutes: int(env.FOLLOWUP_MINUTES, 10, 1, 1440),
+    quietMinutes: int(env.QUIET_MINUTES, 30, 0, 10080),
+    newcomerMinutes: int(env.NEWCOMER_MINUTES, 60, 0, 10080),
   };
 }

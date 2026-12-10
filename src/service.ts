@@ -2,7 +2,7 @@ import { Store, slugify } from "./store.js";
 import { Character, ChannelAssignment, DEFAULT_ASK, DEFAULT_NEVER, DEFAULT_SOURCE } from "./types.js";
 import { SourceIndex, appearsIn } from "./retrieval.js";
 import { ChatLine, formatLine, recentTranscript, retrievalQuery, unseenLines } from "./history.js";
-import { RECAP_PROMPT, characterPrompt, shouldAsk, turnPrompt } from "./prompt.js";
+import { RECAP_PROMPT, breaksCharacter, characterPrompt, looksLikeTask, rewritePrompt, shouldAsk, turnPrompt } from "./prompt.js";
 import { splitReply } from "./ledger.js";
 import { CliError, CliResult, Runner } from "./claudeCli.js";
 import { AddressLine, CLASSIFIER_SYSTEM_PROMPT, classifierPrompt, parseYesNo } from "./addressing.js";
@@ -17,7 +17,16 @@ export interface CharacterFields {
 }
 
 export type ReplyOutcome =
-  | { kind: "reply"; character: Character; body: string; ledger: string | null; contextTokens: number; recapped: boolean }
+  | {
+      kind: "reply";
+      character: Character;
+      body: string;
+      ledger: string | null;
+      contextTokens: number;
+      recapped: boolean;
+      /** Set when the first draft broke character and was rewritten. */
+      rewritten?: string | null;
+    }
   | { kind: "skip"; reason: string }
   | { kind: "error"; reason: string; details?: Record<string, unknown> };
 
@@ -201,14 +210,14 @@ export class CharacterService {
    * Quick yes/no: is the last line meant for the character? Returns null when
    * the check is off or fails, and the bot then stays quiet.
    */
-  async isAddressed(characterName: string, lines: AddressLine[]): Promise<{ answer: boolean | null; error?: string }> {
+  async isAddressed(characterName: string, lines: AddressLine[], newcomer = false): Promise<{ answer: boolean | null; error?: string }> {
     const model = this.opts.classifierModel === undefined ? "haiku" : this.opts.classifierModel;
     if (!model) return { answer: null };
     try {
       const systemPromptFile = await this.store.writeSharedPrompt("classifier", CLASSIFIER_SYSTEM_PROMPT);
       const r = await this.runner.run({
         systemPromptFile,
-        prompt: classifierPrompt(characterName, lines),
+        prompt: classifierPrompt(characterName, lines, newcomer),
         model,
         noPersist: true,
       });
@@ -257,6 +266,7 @@ export class CharacterService {
         ledger: ledgerState?.block || null,
         passages,
         askThisTurn: shouldAsk(replyCount),
+        taskRequest: looksLikeTask(unseen[unseen.length - 1].content),
       });
 
     let result: CliResult;
@@ -282,7 +292,24 @@ export class CharacterService {
       };
     }
 
-    const { body, ledger: newLedger } = splitReply(result.text);
+    let { body, ledger: newLedger } = splitReply(result.text);
+    // One retry if the draft plainly broke character (lists, headings, assistant talk).
+    const problem = body ? breaksCharacter(body) : null;
+    let rewritten: string | null = null;
+    if (problem && result.sessionId) {
+      try {
+        const retry = await this.runner.run({ systemPromptFile, prompt: rewritePrompt(character.name, problem), resumeSessionId: result.sessionId });
+        const again = splitReply(retry.text);
+        if (again.body && !breaksCharacter(again.body)) {
+          body = again.body;
+          newLedger = again.ledger ?? newLedger;
+          result = { ...result, contextTokens: retry.contextTokens };
+          rewritten = problem;
+        }
+      } catch {
+        /* keep the first draft */
+      }
+    }
     if (!body) return { kind: "error", reason: "reply had no in-character text", details: { text: result.text.slice(0, 2000) } };
 
     // Over the limit: ask the session for a recap, then drop it so the next turn starts fresh.
@@ -321,7 +348,7 @@ export class CharacterService {
         updatedAt: new Date().toISOString(),
       };
     });
-    return { kind: "reply", character, body, ledger: newLedger, contextTokens: result.contextTokens, recapped };
+    return { kind: "reply", character, body, ledger: newLedger, contextTokens: result.contextTokens, recapped, rewritten };
   }
 }
 

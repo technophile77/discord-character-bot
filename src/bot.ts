@@ -202,14 +202,15 @@ export class CharacterBot {
       log.info("Smart trigger", { channel: m.channelId, message: m.id, answer: verdict.answer, why: verdict.why });
       return verdict.answer;
     }
-    const { answer, error } = await this.service.isAddressed(c.name, lines);
+    const { answer, error } = await this.service.isAddressed(c.name, lines, verdict.newcomer ?? false);
     log.info("Smart trigger", { channel: m.channelId, message: m.id, answer: answer ?? false, why: `classifier (${verdict.why})`, error });
     return answer === true;
   }
 
   /** Recent lines up to and including `m`, for deciding whether `m` is meant for the character. */
   private async addressLines(m: Message, webhookId: string, c: Character): Promise<AddressLine[]> {
-    const fetched = await m.channel.messages.fetch({ limit: 15, before: m.id });
+    // Enough history to tell whether the author is new here and whether the channel was quiet.
+    const fetched = await m.channel.messages.fetch({ limit: 40, before: m.id });
     const msgs = [...fetched.values(), m].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
     return msgs
       .filter((x) => x.content && x.author.id !== this.client.user?.id && !isOutOfCharacter(x.content))
@@ -289,6 +290,7 @@ export class CharacterBot {
           character: found.character.id,
           contextTokens: outcome.contextTokens,
           recapped: outcome.recapped,
+          rewritten: outcome.rewritten ?? undefined,
         });
         for (const part of splitForDiscord(outcome.body)) {
           await hook.webhook.send({
